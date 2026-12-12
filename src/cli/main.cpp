@@ -708,7 +708,7 @@ int do_story(const std::string& out_dir, int resolution, int width, int height) 
   {
     char cap[512];
     std::snprintf(cap, sizeof(cap),
-                  "10 press S -> scene.json saved (%zu strokes, %llu bytes, JSON v5)", p.strokes.size(),
+                  "10 press S -> scene.json saved (%zu strokes, %llu bytes)", p.strokes.size(),
                   static_cast<unsigned long long>(size_ec ? 0 : bytes));
     emit(p, cap);
   }
