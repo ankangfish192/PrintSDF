@@ -1,0 +1,25 @@
+{
+  "label": "同一旧场景 · 首轮导出与新版重开",
+  "declared_scale": 30.0,
+  "declared_X_deg": 0.0,
+  "before": {
+    "name": "archive-x30.gcode",
+    "layers": 136,
+    "active": 136,
+    "filament_mm": 4242.35,
+    "volume_cm3": 10.2,
+    "estimate": "36m 15s",
+    "sha256": "8f209ec1033fdb2cbed201c7d8b7fd64563915161c750d8fb6c37cd77c061789"
+  },
+  "after": {
+    "name": "reopened-x30.gcode",
+    "layers": 136,
+    "active": 136,
+    "filament_mm": 4237.56,
+    "volume_cm3": 10.19,
+    "estimate": "36m 6s",
+    "sha256": "1b790cbcfbb7447c45507b55d12e60ff5ee1b4fd3c1abca1a5ffc9ecc3c0e1f8"
+  },
+  "config_sha256": "563abf44eb7ade1bb09e92280058c7e08c1b12e2d323379608e3a2c8b62aaf64",
+  "same_path_records": 0
+}

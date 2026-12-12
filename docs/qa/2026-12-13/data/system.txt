@@ -1,0 +1,8 @@
+Windows-10-10.0.22631-SP0
+13th Gen Intel(R) Core(TM) i7-13620H
+Python 3.11.9
+trimesh 5.0.0
+main 04d11a501d45ddbc8e35e153fbd3d25b971690c5
+analysis 3d84eac61a91b61e16c888b29f6614937f0be153
+PrusaSlicer 2.9.7  / no rotation, x30, reference ini from 5ea140f
+Release, VS 2022 x64, deterministic, no random seed

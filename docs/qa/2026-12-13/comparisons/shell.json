@@ -1,0 +1,25 @@
+{
+  "label": "5 号薄壳 · 网格补丁前后，壁厚不变",
+  "declared_scale": 30.0,
+  "declared_X_deg": 0.0,
+  "before": {
+    "name": "p5-x30.gcode",
+    "layers": 120,
+    "active": 120,
+    "filament_mm": 1137.6,
+    "volume_cm3": 2.74,
+    "estimate": "12m 19s",
+    "sha256": "f85aba478b85d71289208edcbafd5b22cb9c51bfe074697cea0b22537def02d3"
+  },
+  "after": {
+    "name": "fix-p5-x30.gcode",
+    "layers": 120,
+    "active": 120,
+    "filament_mm": 1137.6,
+    "volume_cm3": 2.74,
+    "estimate": "12m 20s",
+    "sha256": "93bed9a25dc655c6e7f2c129906e93063d62bb161d2e8c2603063329511c6ec9"
+  },
+  "config_sha256": "563abf44eb7ade1bb09e92280058c7e08c1b12e2d323379608e3a2c8b62aaf64",
+  "same_path_records": 106
+}
