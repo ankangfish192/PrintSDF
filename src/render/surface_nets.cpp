@@ -48,6 +48,7 @@ Mesh surface_nets(const SdfNode& node, const Aabb& box, int resolution) {
 
   // One vertex per sign-changing cell, placed at the average of its edge crossings.
   std::vector<int> cell_vertex(static_cast<std::size_t>(resolution) * resolution * resolution, -1);
+  std::unordered_map<std::size_t, int> corner_vertices;
   static const int corner[8][3] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1}};
   static const int edge[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
 
@@ -64,6 +65,22 @@ Mesh surface_nets(const SdfNode& node, const Aabb& box, int resolution) {
           inside_count += inside[c] ? 1 : 0;
         }
         if (inside_count == 0 || inside_count == 8) continue;
+
+        // At a tangent grid corner all three crossings can coincide. Share that
+        // exact endpoint across cells, without welding nearby distinct surfaces.
+        if (inside_count == 7) {
+          int c = 0;
+          while (inside[c]) ++c;
+          if (v[c] == 0.0f) {
+            const int gx = x + corner[c][0], gy = y + corner[c][1], gz = z + corner[c][2];
+            const auto entry = corner_vertices.emplace(gid(resolution, gx, gy, gz),
+                                                       static_cast<int>(mesh.positions.size()));
+            if (!entry.second) {
+              cell_vertex[cid(resolution, x, y, z)] = entry.first->second;
+              continue;
+            }
+          }
+        }
 
         Vec3 sum(0, 0, 0);
         int crossings = 0;
@@ -89,6 +106,13 @@ Mesh surface_nets(const SdfNode& node, const Aabb& box, int resolution) {
   auto cell_at = [&](int x, int y, int z) { return cell_vertex[cid(resolution, x, y, z)]; };
   auto push_quad = [&](int a, int b, int c, int d, bool flip) {
     if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    // A quad incident on a shared endpoint may collapse to a triangle or an edge.
+    if (a == c || b == d) return;
+    if (a == b || b == c || c == d || d == a) {
+      if (a != b && b != c) mesh.triangles.push_back({a, flip ? c : b, flip ? b : c});
+      if (a != d && c != d) mesh.triangles.push_back({a, flip ? d : c, flip ? c : d});
+      return;
+    }
     if (flip) mesh.triangles.push_back({a, c, b}), mesh.triangles.push_back({a, d, c});
     else mesh.triangles.push_back({a, b, c}), mesh.triangles.push_back({a, c, d});
   };
