@@ -4,6 +4,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "printsdf/json_value.h"
 #include "printsdf/ops.h"
@@ -30,6 +34,7 @@ const char* brush_shape_name(BrushShape shape) {
     case BrushShape::kPlate: return "plate";
     case BrushShape::kRod: return "rod";
     case BrushShape::kCone: return "cone";
+    case BrushShape::kPill: return "pill";
     default: return "?";
   }
 }
@@ -37,9 +42,30 @@ const char* brush_shape_name(BrushShape shape) {
 const char* brush_style_name(BrushStyle style) {
   switch (style) {
     case BrushStyle::kBoolean: return "boolean";
-    case BrushStyle::kClay: return "clay";
+    case BrushStyle::kClayLinear: return "clay";
+    case BrushStyle::kClayDome: return "clay-dome";
+    case BrushStyle::kClayPlateau: return "clay-plateau";
+    case BrushStyle::kClaySpike: return "clay-spike";
     default: return "?";
   }
+}
+
+const char* brush_space_name(BrushSpace space) {
+  switch (space) {
+    case BrushSpace::kSurface: return "surface";
+    case BrushSpace::kView: return "view";
+    default: return "?";
+  }
+}
+
+Stroke mirror_x(const Stroke& s) {
+  Stroke m = s;
+  for (Vec3& p : m.path) p.x = -p.x;
+  for (Vec3& n : m.normals) n.x = -n.x;
+  m.view_u.x = -m.view_u.x;
+  m.view_v.x = -m.view_v.x;
+  m.view_w.x = -m.view_w.x;
+  return m;
 }
 
 NodePtr build_preset(Preset preset) {
@@ -119,31 +145,6 @@ Vec3 read_vec3(const JValue* v, const Vec3& fallback) {
               static_cast<float>(v->array[2].number_or(0.0)));
 }
 
-// Orthonormal frame at path point i: y = surface normal, x = path tangent.
-struct Basis {
-  Vec3 x, y, z;
-};
-
-Basis basis_at(const Stroke& s, std::size_t i) {
-  Basis b;
-  if (s.normals.size() == s.path.size() && length(s.normals[i]) > 1e-5f) {
-    b.y = normalize(s.normals[i]);
-  } else {
-    b.y = length(s.path[i]) > 1e-5f ? normalize(s.path[i]) : Vec3(0, 1, 0);
-  }
-  Vec3 tangent;
-  if (i + 1 < s.path.size()) tangent = s.path[i + 1] - s.path[i];
-  else if (i > 0) tangent = s.path[i] - s.path[i - 1];
-  tangent = tangent - b.y * dot(tangent, b.y);
-  if (length(tangent) < 1e-5f) {
-    tangent = cross(b.y, Vec3(1, 0, 0));
-    if (length(tangent) < 1e-5f) tangent = cross(b.y, Vec3(0, 0, 1));
-  }
-  b.x = normalize(tangent);
-  b.z = cross(b.x, b.y);
-  return b;
-}
-
 NodePtr balanced_union(const std::vector<NodePtr>& input) {
   if (input.empty()) return nullptr;
   if (input.size() == 1) return input.front();
@@ -180,8 +181,54 @@ NodePtr build_base(const SceneParams& p) {
   }
 }
 
-// A stroke becomes a swept shape: round = capsule chain, box/plate/disc = oriented stamps,
-// cone = tapered round-cone chain (horns / spikes).
+namespace {
+
+// True when the path deviates from a straight line by less than `tolerance`.
+bool nearly_straight(const Stroke& s, float tolerance, Vec3* dir, float* span, Vec3* mid) {
+  const Vec3 first = s.path.front();
+  const Vec3 last = s.path.back();
+  const float total = length(last - first);
+  if (total < 1e-4f) return false;
+  const Vec3 d = (last - first) * (1.0f / total);
+  float max_dev = 0.0f;
+  for (const Vec3& q : s.path) {
+    const Vec3 v = q - first;
+    max_dev = (std::max)(max_dev, length(v - d * dot(v, d)));
+  }
+  if (max_dev > tolerance) return false;
+  *dir = d;
+  *span = total;
+  *mid = (first + last) * 0.5f;
+  return true;
+}
+
+// Average surface normal of a segment (falls back to the radial direction).
+Vec3 stroke_normal(const Stroke& s, std::size_t i0, std::size_t i1) {
+  if (s.normals.size() != s.path.size()) {
+    const Vec3 mid = (s.path[i0] + s.path[i1]) * 0.5f;
+    return length(mid) > 1e-5f ? normalize(mid) : Vec3(0, 1, 0);
+  }
+  Vec3 n = s.normals[i0] + s.normals[i1];
+  return length(n) > 1e-5f ? normalize(n) : Vec3(0, 1, 0);
+}
+
+// Sequential narrow smooth union: welds overlapping pieces without visible seams.
+NodePtr weld_chain(const std::vector<NodePtr>& pieces, float weld) {
+  if (pieces.empty()) return nullptr;
+  NodePtr chain = pieces.front();
+  for (std::size_t i = 1; i < pieces.size(); ++i) {
+    chain = std::make_shared<SmoothUnion>(chain, pieces[i], weld);
+  }
+  return chain;
+}
+
+}  // namespace
+
+// A stroke becomes a swept shape:
+//   ball (and pill in surface space) -> capsule chain
+//   cone                            -> tapered round-cone chain
+//   box / plate / rod               -> oriented boxes (broad > one per segment, or one if straight)
+//   pill in view space              -> a 2D capsule footprint intersected with a depth slab
 NodePtr build_stroke_node(const Stroke& s) {
   if (s.path.empty()) return nullptr;
   if (s.path.size() == 1) {
@@ -189,12 +236,16 @@ NodePtr build_stroke_node(const Stroke& s) {
   }
 
   const BrushShape shape = static_cast<BrushShape>(s.shape);
+  const bool view = (s.space == static_cast<int>(BrushSpace::kView));
+  const Vec3 depth = view && length(s.view_w) > 1e-5f ? normalize(s.view_w) : Vec3(0, 1, 0);
+  const float r = s.radius;
 
-  if (shape == BrushShape::kBall) {
+  // ---- round sweeps -------------------------------------------------------
+  if (shape == BrushShape::kBall || (shape == BrushShape::kPill && !view)) {
     std::vector<NodePtr> segments;
     segments.reserve(s.path.size() - 1);
     for (std::size_t i = 0; i + 1 < s.path.size(); ++i) {
-      segments.push_back(std::make_shared<Capsule>(s.path[i], s.path[i + 1], s.radius));
+      segments.push_back(std::make_shared<Capsule>(s.path[i], s.path[i + 1], r));
     }
     return balanced_union(segments);
   }
@@ -205,71 +256,47 @@ NodePtr build_stroke_node(const Stroke& s) {
     for (std::size_t i = 0; i + 1 < s.path.size(); ++i) {
       const float ta = 1.0f - 0.65f * (static_cast<float>(i) / n);
       const float tb = 1.0f - 0.65f * (static_cast<float>(i + 1) / n);
-      segments.push_back(std::make_shared<RoundCone>(s.path[i], s.path[i + 1],
-                                                     s.radius * ta, s.radius * tb));
+      segments.push_back(std::make_shared<RoundCone>(s.path[i], s.path[i + 1], r * ta, r * tb));
     }
     return balanced_union(segments);
   }
 
-  // box / plate / rod: one oriented box per path SEGMENT. Building one box per segment (instead
-  // of one small stamp per point) keeps consecutive boxes overlapping end-to-end, which the
-  // dual-grid mesher handles cleanly -- per-point stamps left tangential crossings that showed up
-  // as non-manifold edges.
-  float thickness = 0.60f;  // half extent along the surface normal
-  float width = 0.60f;      // half extent across the stroke
-  if (shape == BrushShape::kPlate) { thickness = 0.18f; width = 0.75f; }
-  if (shape == BrushShape::kRod) { thickness = 0.18f; width = 0.18f; }
-
-  // If the stroke is almost straight, sweep it with a single box: many short overlapping boxes leave
-  // a visible ripple on the surface, and a straight drag is the common case.
-  {
-    const Vec3 first = s.path.front();
-    const Vec3 last = s.path.back();
-    const float span = length(last - first);
-    if (span > 1e-4f) {
-      const Vec3 dir = (last - first) * (1.0f / span);
-      float max_dev = 0.0f;
-      for (const Vec3& q : s.path) {
-        const Vec3 d = q - first;
-        max_dev = (std::max)(max_dev, length(d - dir * dot(d, dir)));
-      }
-      if (max_dev < 0.30f * s.radius) {
-        Vec3 n(0, 1, 0);
-        if (s.normals.size() == s.path.size()) {
-          Vec3 acc(0, 0, 0);
-          for (const Vec3& q : s.normals) acc = acc + q;
-          if (length(acc) > 1e-5f) n = normalize(acc);
-        } else if (length(first + last) > 1e-5f) {
-          n = normalize(first + last);
-        }
-        Vec3 y = n - dir * dot(n, dir);
-        if (length(y) < 1e-4f) {
-          y = cross(dir, Vec3(0, 1, 0));
-          if (length(y) < 1e-4f) y = cross(dir, Vec3(1, 0, 0));
-        }
-        y = normalize(y);
-        const Vec3 z = cross(dir, y);
-        const float round_r = (shape == BrushShape::kBox) ? 0.22f * s.radius : 0.0f;
-        NodePtr local = std::make_shared<Box>(
-            Vec3(0.5f * span + 0.45f * s.radius, thickness * s.radius, width * s.radius));
-        if (round_r > 0.0f) local = std::make_shared<Round>(local, round_r);
-        return std::make_shared<Frame>(local, (first + last) * 0.5f, dir, y, z);
-      }
+  // ---- view-space pill: extrude a 2D round footprint along the view axis ----
+  if (shape == BrushShape::kPill && view) {
+    // Rounded rim: a hard slab cut leaves creases that the dual-grid mesher turns into
+    // non-manifold edges, so the slab is shrunk and then rounded (spherical offset).
+    const float half_depth = 0.45f * r;
+    auto make_pill = [&](const Vec3& a, const Vec3& b) {
+      const Vec3 mid = (a + b) * 0.5f;
+      const float d = dot(mid, depth);
+      auto footprint = std::make_shared<Capsule>(a, b, r);
+      auto slab = std::make_shared<Slab>(depth, d - half_depth, d + half_depth);
+      // smooth intersection -> rounded rim; a hard cut leaves a crease the mesher cannot resolve
+      return std::make_shared<SmoothIntersection>(footprint, slab, 0.20f * r);
+    };
+    Vec3 dir;
+    float span;
+    Vec3 mid;
+    if (nearly_straight(s, 0.30f * r, &dir, &span, &mid)) {
+      return make_pill(s.path.front(), s.path.back());
     }
+    std::vector<NodePtr> pieces;
+    pieces.reserve(s.path.size() - 1);
+    for (std::size_t i = 0; i + 1 < s.path.size(); ++i) pieces.push_back(make_pill(s.path[i], s.path[i + 1]));
+    return weld_chain(pieces, 0.25f * r);
   }
 
-  std::vector<NodePtr> pieces;
-  pieces.reserve(s.path.size() - 1);
-  for (std::size_t i = 0; i + 1 < s.path.size(); ++i) {
-    const Vec3 a = s.path[i];
-    const Vec3 b = s.path[i + 1];
+  // ---- oriented box sweeps: surface space (normal) or view space (camera) ----
+  float thickness = 0.60f;  // half extent along the orientation axis (normal / view depth)
+  float width = 0.60f;      // half extent across the stroke
+  if (shape == BrushShape::kPlate) { thickness = view ? 0.15f : 0.18f; width = 0.75f; }
+  if (shape == BrushShape::kRod) { thickness = view ? 0.15f : 0.18f; width = 0.18f; }
+
+  auto oriented = [&](const Vec3& a, const Vec3& b, const Vec3& n) -> NodePtr {
     const Vec3 delta = b - a;
     const float seg_len = length(delta);
-    if (seg_len < 1e-6f) continue;
+    if (seg_len < 1e-6f) return NodePtr();
     const Vec3 x = delta * (1.0f / seg_len);
-    Vec3 n = Vec3(0, 1, 0);
-    if (s.normals.size() == s.path.size()) n = normalize(s.normals[i] + s.normals[i + 1]);
-    else if (length(a + b) > 1e-5f) n = normalize(a + b);
     Vec3 y = n - x * dot(n, x);
     if (length(y) < 1e-4f) {
       y = cross(x, Vec3(0, 1, 0));
@@ -277,19 +304,30 @@ NodePtr build_stroke_node(const Stroke& s) {
     }
     y = normalize(y);
     const Vec3 z = cross(x, y);
-    const float round_r = (shape == BrushShape::kBox) ? 0.22f * s.radius : 0.0f;
+    const float round_r = (shape == BrushShape::kBox) ? 0.22f * r : 0.0f;
     NodePtr local = std::make_shared<Box>(
-        Vec3(0.5f * seg_len + 0.45f * s.radius, thickness * s.radius, width * s.radius));
+        Vec3(0.5f * seg_len + 0.45f * r, thickness * r, width * r));
     if (round_r > 0.0f) local = std::make_shared<Round>(local, round_r);
-    pieces.push_back(std::make_shared<Frame>(local, (a + b) * 0.5f, x, y, z));
+    return std::make_shared<Frame>(local, (a + b) * 0.5f, x, y, z);
+  };
+
+  Vec3 dir;
+  float span;
+  Vec3 mid;
+  if (nearly_straight(s, 0.30f * r, &dir, &span, &mid)) {
+    const Vec3 n = view ? depth : stroke_normal(s, 0, s.path.size() - 1);
+    return oriented(s.path.front(), s.path.back(), n);
+  }
+
+  std::vector<NodePtr> pieces;
+  pieces.reserve(s.path.size() - 1);
+  for (std::size_t i = 0; i + 1 < s.path.size(); ++i) {
+    const Vec3 n = view ? depth : stroke_normal(s, i, i + 1);
+    NodePtr piece = oriented(s.path[i], s.path[i + 1], n);
+    if (piece) pieces.push_back(piece);
   }
   if (pieces.empty()) return nullptr;
-  const float weld = (shape == BrushShape::kBox) ? 0.40f * s.radius : 0.25f * s.radius;
-  NodePtr chain = pieces.front();
-  for (std::size_t i = 1; i < pieces.size(); ++i) {
-    chain = std::make_shared<SmoothUnion>(chain, pieces[i], weld);
-  }
-  return chain;
+  return weld_chain(pieces, (shape == BrushShape::kBox) ? 0.40f * r : 0.25f * r);
 }
 
 NodePtr build_scene(const SceneParams& p) {
@@ -300,11 +338,13 @@ NodePtr build_scene(const SceneParams& p) {
     const Stroke& s = p.strokes[i];
     NodePtr stroke = build_stroke_node(s);
     if (!stroke) continue;
-    if (s.style == static_cast<int>(BrushStyle::kClay)) {
+    if (s.style >= static_cast<int>(BrushStyle::kClayLinear)) {
       // Push the surface along its own normal: no boolean, no hard edge.
+      // The style selects the radial profile (linear / dome / plateau / spike).
       const float amount = (s.kind == 0 ? 1.0f : -1.0f) * (0.60f * s.radius);
-      const float falloff = (std::max)(1.2f * s.radius, 0.01f);
-      node = std::make_shared<Inflate>(node, stroke, amount, falloff);
+      const float falloff = (std::max)(1.5f * s.radius, 0.012f);
+      const int profile = s.style - static_cast<int>(BrushStyle::kClayLinear);
+      node = std::make_shared<Inflate>(node, stroke, amount, falloff, profile);
       continue;
     }
     const int id = static_cast<int>(i) + 1;
@@ -333,7 +373,7 @@ Aabb scene_bounds(const SceneParams& p) {
                               std::max(p.sphere_radius, p.box_height) + p.blend_k + 0.05f,
                               std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f));
   for (const Stroke& s : p.strokes) {
-    const float clay_out = (s.style == static_cast<int>(BrushStyle::kClay)) ? 0.60f * s.radius : 0.0f;
+    const float clay_out = (s.style >= static_cast<int>(BrushStyle::kClayLinear)) ? 0.60f * s.radius : 0.0f;
     const float r = s.radius + s.blend + clay_out;
     for (const Vec3& q : s.path) {
       box.expand(Aabb(Vec3(q.x - r, q.y - r, q.z - r), Vec3(q.x + r, q.y + r, q.z + r)));
@@ -353,11 +393,15 @@ std::string scene_to_json(const SceneParams& p) {
      << "  \"box_half\": " << p.box_half << ",\n"
      << "  \"box_height\": " << p.box_height << ",\n"
      << "  \"blend_k\": " << p.blend_k << ",\n"
+     << "  \"symmetry\": " << p.symmetry << ",\n"
      << "  \"strokes\": [\n";
   for (std::size_t i = 0; i < p.strokes.size(); ++i) {
     const Stroke& s = p.strokes[i];
     os << "    {\"kind\": " << s.kind << ", \"shape\": " << s.shape << ", \"style\": " << s.style
-       << ", \"radius\": " << s.radius << ", \"blend\": " << s.blend << ", \"path\": [";
+       << ", \"space\": " << s.space << ", \"radius\": " << s.radius
+       << ", \"blend\": " << s.blend << ", \"view_w\": [" << s.view_w.x << ", " << s.view_w.y
+       << ", " << s.view_w.z << "], \"view_u\": [" << s.view_u.x << ", " << s.view_u.y << ", "
+       << s.view_u.z << "], \"path\": [";
     for (std::size_t j = 0; j < s.path.size(); ++j) {
       const Vec3& q = s.path[j];
       os << "[" << q.x << ", " << q.y << ", " << q.z << "]" << (j + 1 < s.path.size() ? ", " : "");
@@ -395,6 +439,7 @@ bool scene_from_json(const std::string& text, SceneParams* p) {
   p->box_half = num("box_half", p->box_half);
   p->box_height = num("box_height", p->box_height);
   p->blend_k = num("blend_k", p->blend_k);
+  p->symmetry = static_cast<int>(root.find("symmetry") ? root.find("symmetry")->number_or(0) : 0);
 
   p->strokes.clear();
   const JValue* strokes = root.find("strokes");
@@ -405,6 +450,10 @@ bool scene_from_json(const std::string& text, SceneParams* p) {
       s.kind = static_cast<int>(item.find("kind") ? item.find("kind")->number_or(0) : 0);
       s.shape = static_cast<int>(item.find("shape") ? item.find("shape")->number_or(0) : 0);
       s.style = static_cast<int>(item.find("style") ? item.find("style")->number_or(0) : 0);
+      s.space = static_cast<int>(item.find("space") ? item.find("space")->number_or(0) : 0);
+      s.view_w = read_vec3(item.find("view_w"), Vec3(0, 0, 1));
+      s.view_u = read_vec3(item.find("view_u"), Vec3(1, 0, 0));
+      s.view_v = read_vec3(item.find("view_v"), Vec3(0, 1, 0));
       s.radius = static_cast<float>(item.find("radius") ? item.find("radius")->number_or(0.12) : 0.12);
       s.blend = static_cast<float>(item.find("blend") ? item.find("blend")->number_or(0.05) : 0.05);
       const JValue* path = item.find("path");

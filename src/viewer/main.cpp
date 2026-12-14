@@ -13,8 +13,13 @@
 #include <string>
 #include <vector>
 
+// windows.h defines min/max as macros unless NOMINMAX is set; that breaks every std::max below.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <cstddef>
+#include <utility>
 
 #include "printsdf/json.h"
 #include "printsdf/mesh.h"
@@ -44,6 +49,7 @@ struct AppState {
   Tool tool = Tool::kBuild;
   int brush_shape = 0;   // BrushShape
   int brush_style = 0;   // BrushStyle
+  int brush_space = 0;   // BrushSpace: 0 surface, 1 view
   float brush_radius = 0.14f;
   float brush_strength = 0.06f;   // blend width
 
@@ -172,10 +178,13 @@ void draw_hud(HDC dc, const AppState& app) {
 
   SetTextColor(dc, RGB(235, 240, 248));
   if (sculpt_active(app)) {
-    std::snprintf(line, sizeof(line), "SCULPT   %s   shape %s(3)   feel %s(4)   r %.2f",
+    std::snprintf(line, sizeof(line),
+                  "SCULPT   %s   shape %s(3)   feel %s(4)   space %s(V) %s   r %.2f",
                   app.tool == Tool::kBuild ? "Build(1)" : "Carve(2)",
                   brush_shape_name(static_cast<BrushShape>(app.brush_shape)),
-                  brush_style_name(static_cast<BrushStyle>(app.brush_style)), app.brush_radius);
+                  brush_style_name(static_cast<BrushStyle>(app.brush_style)),
+                  brush_space_name(static_cast<BrushSpace>(app.brush_space)),
+                  app.params.symmetry ? "SYM-X(M)" : "", app.brush_radius);
   } else {
     std::snprintf(line, sizeof(line), "ORBIT    (Tab = sculpt)   preset %d/6: %s", app.params.preset,
                   app.params.preset >= 1
@@ -203,7 +212,7 @@ void draw_hud(HDC dc, const AppState& app) {
     SetTextColor(dc, RGB(200, 210, 225));
     const char* help[] = {
         "Tab: sculpt mode     LMB drag: paint     RMB/MMB drag: orbit     wheel: zoom",
-        "1 Build  2 Carve  3 shape  4 feel   Ctrl invert  [ ] size  , . strength  Z undo",
+        "1 Build 2 Carve 3 shape 4 feel V space M symmetry  Ctrl invert  [ ] size  Z undo",
         "arrows orbit   PgUp/PgDn zoom   E export   S save   O reload   H hide   Esc quit",
     };
     int y = kRenderHeight - 66;
@@ -230,14 +239,30 @@ void update_hover(AppState& app) {
   app.hover_hit = hit_at(app, app.mouse_x, app.mouse_y, &p, &n);
 }
 
+// Camera basis captured at stroke start: view-space brushes keep it for the whole stroke.
+void camera_basis(const AppState& app, Vec3* right, Vec3* up, Vec3* forward) {
+  const Camera cam = current_camera(app);
+  *forward = normalize(cam.target - cam.eye);
+  *right = normalize(cross(*forward, cam.up));
+  *up = cross(*right, *forward);
+}
+
+void fill_brush_options(const AppState& app, StrokeBuildOptions* opts) {
+  opts->shape = app.brush_shape;
+  opts->style = app.brush_style;
+  opts->space = app.brush_space;
+  if (app.brush_space == static_cast<int>(BrushSpace::kView)) {
+    camera_basis(app, &opts->view_u, &opts->view_v, &opts->view_w);
+  }
+}
+
 void begin_stroke(AppState& app, int px, int py) {
   Vec3 p, n;
   if (!hit_at(app, px, py, &p, &n)) return;   // strokes must start on the surface
   StrokeBuildOptions opts;
   opts.kind = (app.tool == Tool::kCarve ? 1 : 0);
   if (ctrl_down()) opts.kind = 1 - opts.kind;
-  opts.shape = app.brush_shape;
-  opts.style = app.brush_style;
+  fill_brush_options(app, &opts);
   opts.radius = app.brush_radius;
   opts.blend = app.brush_strength;
   app.builder.begin(p, n, opts);
@@ -259,9 +284,15 @@ void end_stroke(AppState& app) {
   if (committed.path.empty()) return;
   push_undo(app);
   app.params.strokes.push_back(committed);
-  char buf[160];
-  std::snprintf(buf, sizeof(buf), "stroke committed: %zu points -> 1 object (%zu strokes total)",
-                committed.path.size(), app.params.strokes.size());
+  std::size_t added = 1;
+  if (app.params.symmetry != 0) {
+    app.params.strokes.push_back(mirror_x(committed));
+    added = 2;
+  }
+  char buf[200];
+  std::snprintf(buf, sizeof(buf), "stroke committed: %zu points -> %zu object(s)%s (%zu strokes total)",
+                committed.path.size(), added, app.params.symmetry ? ", mirrored" : "",
+                app.params.strokes.size());
   set_action(app, buf);
   app.dirty = true;
 }
@@ -282,8 +313,7 @@ void debug_stroke(AppState& app) {
   StrokeBuildOptions opts;
   opts.kind = (app.tool == Tool::kCarve ? 1 : 0);
   if (ctrl_down()) opts.kind = 1 - opts.kind;
-  opts.shape = app.brush_shape;
-  opts.style = app.brush_style;
+  fill_brush_options(app, &opts);
   opts.radius = app.brush_radius;
   opts.blend = app.brush_strength;
   opts.spacing_factor = 0.30f;
@@ -377,7 +407,17 @@ void on_key(AppState& app, WPARAM key) {
         set_action(app, "nothing to clear");
       }
       break;
-    case 'M': p.mode = (p.mode + 1) % 4; set_action(app, "base mode changed"); break;
+    case 'B': p.mode = (p.mode + 1) % 4; set_action(app, "base mode changed"); break;
+    case 'V':
+      app.brush_space = (app.brush_space + 1) % static_cast<int>(BrushSpace::kCount);
+      set_action(app, app.brush_space == static_cast<int>(BrushSpace::kView)
+                          ? "brush space: view (screen-space / decal)"
+                          : "brush space: surface (follows the normal)");
+      break;
+    case 'M':
+      p.symmetry = p.symmetry ? 0 : 1;
+      set_action(app, p.symmetry ? "symmetry X ON (every stroke is mirrored)" : "symmetry X OFF");
+      break;
     case 'S': set_action(app, save_scene("scene.json", p) ? "saved scene.json" : "save FAILED"); break;
     case 'O': {
       SceneParams loaded;

@@ -4,6 +4,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <cstddef>
+#include <memory>
+#include <string>
 
 #include "printsdf/json.h"
 #include "printsdf/mesh.h"
@@ -316,6 +319,120 @@ int main() {
     SceneParams old;
     check(scene_from_json(v3, &old) && old.strokes.size() == 1 && old.strokes[0].shape == 0,
           "v3 strokes get default shape/style");
+  }
+
+  // ---- view-space brush, clay profiles, X symmetry
+  {
+    // slab is an exact distance to an infinite slab
+    const Slab slab(Vec3(0, 0, 1), -0.2f, 0.2f);
+    nearly(slab.eval(Vec3(0, 0, 0.5f)), 0.3f, 1e-5f, "slab outside");
+    nearly(slab.eval(Vec3(0, 0, 0.1f)), -0.1f, 1e-5f, "slab inside");
+    check(slab.eval(Vec3(9.0f, 9.0f, 0.0f)) < 0.0f, "slab infinite in plane");
+    nearly(length(slab.grad(Vec3(0, 0, 0.5f))), 1.0f, 1e-5f, "slab unit gradient");
+
+    // profiles: all C1, but different shapes -> different pile heights
+    auto sphere = std::make_shared<Sphere>(0.50f);
+    auto brush = std::make_shared<Capsule>(Vec3(-0.2f, 0.5f, 0.0f), Vec3(0.2f, 0.5f, 0.0f), 0.12f);
+    float heights[4] = {0, 0, 0, 0};
+    for (int profile = 0; profile < 4; ++profile) {
+      const Inflate clay(sphere, brush, 0.10f, 0.20f, profile);
+      check(clay.lipschitz() > 1.0f, "profile inflate raises the lipschitz bound");
+      float t = 0.0f;
+      while (t < 0.2f && clay.eval(Vec3(0.0f, 0.50f + t, 0.0f)) < 0.0f) t += 1e-3f;
+      heights[profile] = t;
+    }
+    check(heights[1] > heights[0], "dome pile taller than clay pile");
+    check(heights[2] > heights[1], "plateau pile taller than dome pile");
+    check(heights[3] < heights[2], "spike pile lower than plateau pile");
+
+    // mirror_x flips x and keeps the rest
+    Stroke s;
+    s.kind = 0;
+    s.shape = static_cast<int>(BrushShape::kBall);
+    s.radius = 0.12f;
+    for (int k = 0; k < 5; ++k) {
+      s.path.push_back(Vec3(0.35f + 0.02f * k, -0.1f + 0.05f * k, 0.4f));
+      s.normals.push_back(Vec3(0.6f, 0.0f, 0.8f));
+    }
+    const Stroke m = mirror_x(s);
+    check(std::fabs(m.path[2].x + s.path[2].x) < 1e-6f, "mirror flips x");
+    check(std::fabs(m.path[2].y - s.path[2].y) < 1e-6f, "mirror keeps y");
+    check(std::fabs(m.normals[2].x + s.normals[2].x) < 1e-6f, "mirror flips the normal x");
+
+    // view-space pill decal vs surface-space sweep: both watertight, different volume
+    auto make_pill = [](int space) {
+      Stroke p;
+      p.kind = 0;
+      p.shape = static_cast<int>(BrushShape::kPill);
+      p.space = space;
+      p.radius = 0.12f;
+      p.blend = 0.04f;
+      p.view_w = Vec3(0, 0, 1);
+      p.view_u = Vec3(1, 0, 0);
+      p.view_v = Vec3(0, 1, 0);
+      for (int k = 0; k <= 8; ++k) {
+        const float t = -0.30f + 0.60f * static_cast<float>(k) / 8.0f;
+        p.path.push_back(Vec3(t, 0.30f, 0.40f));
+        p.normals.push_back(Vec3(0, 0, 1));
+      }
+      return p;
+    };
+    SceneParams pv;
+    pv.preset = 2;
+    pv.strokes.push_back(make_pill(1));
+    const MeshStats vms = analyse(surface_nets(*build_scene(pv), scene_bounds(pv), 80));
+    check(vms.closed, "view-space pill watertight");
+    check(vms.components == 1, "view-space pill one component");
+    SceneParams ps;
+    ps.preset = 2;
+    ps.strokes.push_back(make_pill(0));
+    const MeshStats sms = analyse(surface_nets(*build_scene(ps), scene_bounds(ps), 80));
+    check(std::fabs(vms.volume - sms.volume) > 1e-4f, "view-space differs from surface-space sweep");
+
+    // five clay styles are all watertight and pairwise distinct
+    float volumes[5] = {0, 0, 0, 0, 0};
+    bool closed_all = true;
+    for (int style = 0; style < 5; ++style) {
+      SceneParams p;
+      p.preset = 2;
+      Stroke st;
+      st.kind = 0;
+      st.shape = static_cast<int>(BrushShape::kBall);
+      st.style = style;
+      st.radius = 0.12f;
+      st.blend = 0.05f;
+      for (int k = 0; k <= 8; ++k) {
+        const float t = -0.28f + 0.56f * static_cast<float>(k) / 8.0f;
+        st.path.push_back(Vec3(t, 0.0f, 0.40f - 0.30f * st.radius));
+        st.normals.push_back(Vec3(0, 0, 1));
+      }
+      p.strokes.push_back(st);
+      const MeshStats ms = analyse(surface_nets(*build_scene(p), scene_bounds(p), 96));
+      volumes[style] = ms.volume;
+      closed_all = closed_all && ms.closed;
+    }
+    check(closed_all, "five clay styles watertight");
+    bool distinct = true;
+    for (int i = 0; i < 5; ++i) {
+      for (int j = i + 1; j < 5; ++j) {
+        if (std::fabs(volumes[i] - volumes[j]) < 1e-4f) distinct = false;
+      }
+    }
+    check(distinct, "five clay styles are pairwise distinct");
+
+    // JSON keeps space / view basis / symmetry
+    SceneParams doc;
+    doc.preset = 2;
+    doc.symmetry = 1;
+    Stroke vp = make_pill(1);
+    doc.strokes.push_back(vp);
+    doc.strokes.push_back(mirror_x(vp));
+    SceneParams reloaded;
+    check(scene_from_json(scene_to_json(doc), &reloaded), "symmetry+space json parses");
+    check(reloaded.symmetry == 1, "symmetry round trips");
+    check(reloaded.strokes.size() == 2, "mirrored strokes round trip");
+    check(reloaded.strokes[0].space == 1, "brush space round trips");
+    nearly(reloaded.strokes[0].view_w.z, 1.0f, 1e-5f, "view axis round trips");
   }
 
   // ---- json

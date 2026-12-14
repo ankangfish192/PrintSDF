@@ -28,6 +28,10 @@ void StrokeBuilder::begin(const Vec3& surface_point, const Vec3& normal,
   stroke_.kind = options.kind;
   stroke_.shape = options.shape;
   stroke_.style = options.style;
+  stroke_.space = options.space;
+  stroke_.view_u = options.view_u;
+  stroke_.view_v = options.view_v;
+  stroke_.view_w = options.view_w;
   stroke_.radius = options.radius;
   stroke_.blend = options.blend;
   stroke_.path.clear();

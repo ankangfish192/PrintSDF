@@ -13,10 +13,25 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      # Build with the output captured, so a failure can be summarised as a check annotation
+      # (annotations are readable without admin access to the job logs).
       - name: Build
-        run: cmake --build build --config Release
-      - name: Test
-        run: ctest --test-dir build --output-on-failure -C Release
+        id: build
+        continue-on-error: true
+        shell: bash
+        run: cmake --build build --config Release 2>&1 | tee build.log
+
+      - name: Report build failure
+        if: steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=BUILD FAILED (tail of build.log)::$(tail -n 30 build.log | head -c 60000 | tr '\n' '~' | tr -d '\r')"
+          exit 1
+
+      - name: Unit tests + CLI selftest
+        run: ctest --test-dir build --output-on-failure -C Release --no-tests=error

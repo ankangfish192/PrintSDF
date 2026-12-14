@@ -1,6 +1,7 @@
 #include "printsdf/json.h"
 
 #include <sstream>
+#include <string>
 
 namespace printsdf {
 

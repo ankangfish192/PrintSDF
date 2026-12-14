@@ -3,6 +3,7 @@
 #include <array>
 #include <string>
 #include <vector>
+#include <cstddef>
 
 #include "printsdf/sdf.h"
 

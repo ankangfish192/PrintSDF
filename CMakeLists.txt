@@ -31,6 +31,7 @@ add_library(printsdf_core STATIC
   src/core/opening.cpp
   src/render/cpu_renderer.cpp
   src/render/surface_nets.cpp
+  src/render/mesh_io.cpp
   src/render/heatmap.cpp
 )
 target_include_directories(printsdf_core PUBLIC include src)
@@ -40,22 +41,28 @@ target_link_libraries(printsdf_core PUBLIC Threads::Threads)
 add_executable(printsdf_cli src/cli/main.cpp)
 target_link_libraries(printsdf_cli PRIVATE printsdf_core)
 
-# ---------------------------------------------------------------- viewer
+# ---------------------------------------------------------------- viewer (Win32 only)
+# The viewer talks to Win32/GDI directly, so the target may only exist on Windows.
+# Creating it on Linux/macOS makes the CI build fail with "windows.h: No such file".
 if(PRINTSDF_BUILD_VIEWER)
   if(WIN32)
     add_executable(printsdf_viewer src/viewer/main.cpp)
     target_link_libraries(printsdf_viewer PRIVATE printsdf_core user32 gdi32)
   else()
-    add_executable(printsdf_viewer src/viewer/main.cpp)
-    target_link_libraries(printsdf_viewer PRIVATE printsdf_core)
-    message(STATUS "Viewer is a Win32 build; non-Windows builds get the CLI only.")
+    message(STATUS "Viewer is Win32-only; non-Windows builds get the CLI and the tests.")
   endif()
 endif()
 
 # ---------------------------------------------------------------- tests
+enable_testing()
 if(PRINTSDF_BUILD_TESTS)
-  enable_testing()
   add_executable(printsdf_tests tests/test_core.cpp)
   target_link_libraries(printsdf_tests PRIVATE printsdf_core)
   add_test(NAME core COMMAND printsdf_tests)
+endif()
+
+# The CLI self-test is a real end-to-end check (six models + strokes + brush shapes + clay),
+# so it runs in CI as well; CMake supplies the right executable path on every generator.
+if(TARGET printsdf_cli)
+  add_test(NAME selftest COMMAND printsdf_cli selftest)
 endif()

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <ostream>
 #include <vector>
+#include <utility>
 
 #include "printsdf/sdf.h"
 
@@ -111,6 +112,20 @@ class SmoothSubtraction : public SdfNode {
   float k_;
 };
 
+// Polynomial smooth intersection: smax(a,b,k) >= max(a,b), hence still conservative.
+class SmoothIntersection : public SdfNode {
+ public:
+  SmoothIntersection(NodePtr a, NodePtr b, float k) : a_(std::move(a)), b_(std::move(b)), k_(k) {}
+  float eval(const Vec3& p) const override;
+  float lipschitz() const override { return (std::max)(a_->lipschitz(), b_->lipschitz()); }
+  Aabb aabb() const override;
+  void write_json(std::ostream& os) const override;
+
+ private:
+  NodePtr a_, b_;
+  float k_;
+};
+
 // Polynomial smooth union: smin(a,b,k) <= min(a,b), hence still conservative.
 class SmoothUnion : public SdfNode {
  public:
@@ -150,6 +165,35 @@ class Frame : public SdfNode {
   Vec3 origin_, ex_, ey_, ez_;
 };
 
+// Infinite slab between two planes perpendicular to `normal`: keeps d0 <= dot(p,n) <= d1.
+// Its AABB is deliberately huge; intersect it with a bounded shape (Intersection takes the
+// overlap, so the result stays tight). Used to extrude a 2D screen-space footprint.
+class Slab : public SdfNode {
+ public:
+  Slab(const Vec3& normal, float d0, float d1)
+      : n_(normalize(normal)), d0_((std::min)(d0, d1)), d1_((std::max)(d0, d1)) {}
+  float eval(const Vec3& p) const override {
+    const float d = dot(p, n_);
+    return (std::max)(d0_ - d, d - d1_);
+  }
+  Vec3 grad(const Vec3& p) const override {
+    const float d = dot(p, n_);
+    if (d < d0_) return -n_;
+    if (d > d1_) return n_;
+    return (d - d0_ < d1_ - d) ? -n_ : n_;  // inside: point at the nearer face
+  }
+  float lipschitz() const override { return 1.0f; }
+  Aabb aabb() const override {
+    const float big = 1e3f;
+    return {Vec3(-big, -big, -big), Vec3(big, big, big)};
+  }
+  void write_json(std::ostream& os) const override;
+
+ private:
+  Vec3 n_;
+  float d0_, d1_;
+};
+
 // Spherical offset (rounding): d(p) = child(p) - radius. Exact and still 1-Lipschitz.
 class Round : public SdfNode {
  public:
@@ -174,20 +218,26 @@ class Round : public SdfNode {
 // Negative amount digs in (same brush, inverted).
 class Inflate : public SdfNode {
  public:
-  Inflate(NodePtr base, NodePtr brush, float amount, float falloff)
+  // profile: 0 linear, 1 dome (clay), 2 plateau, 3 spike -- see profile_weight().
+  Inflate(NodePtr base, NodePtr brush, float amount, float falloff, int profile = 0)
       : base_(std::move(base)), brush_(std::move(brush)), amount_(amount),
-        falloff_((std::max)(falloff, 1e-4f)) {}
+        falloff_((std::max)(falloff, 1e-4f)), profile_(profile) {}
   float eval(const Vec3& p) const override;
   SdfSample sample(const Vec3& p) const override;
   float lipschitz() const override {
-    return base_->lipschitz() + std::fabs(amount_) / falloff_;
+    return base_->lipschitz() + std::fabs(amount_) * max_slope() / falloff_;
   }
   Aabb aabb() const override { return base_->aabb().expanded(std::fabs(amount_) + 1e-3f); }
   void write_json(std::ostream& os) const override;
 
+  // Radial weight for a normalised distance t = |brush(p)| / falloff, plus its steepest slope.
+  float profile_weight(float t) const;
+  float max_slope() const;
+
  private:
   NodePtr base_, brush_;
   float amount_, falloff_;
+  int profile_;
 };
 
 float smooth_min(float a, float b, float k);

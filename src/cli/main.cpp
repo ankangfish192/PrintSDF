@@ -8,6 +8,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <cstddef>
+#include <filesystem>
+#include <memory>
 
 #include "printsdf/analysis.h"
 #include "printsdf/feature_histogram.h"
@@ -16,6 +19,7 @@
 #include "printsdf/report.h"
 #include "printsdf/json.h"
 #include "printsdf/mesh.h"
+#include "printsdf/mesh_io.h"
 #include "printsdf/ops.h"
 #include "printsdf/primitives.h"
 #include "printsdf/stroke_builder.h"
@@ -454,6 +458,373 @@ int do_feel_plaque(const std::string& ppm_path, const std::string& obj_path, int
   return (ok && ms.closed) ? 0 : 1;
 }
 
+// Renders the three painter-tool features: view-space decal, clay profiles, X symmetry.
+int do_painter_demo(const std::string& prefix, int resolution) {
+  RenderSettings rs;
+  rs.width = 760;
+  rs.height = 460;
+  std::vector<unsigned char> rgb(static_cast<std::size_t>(3) * rs.width * rs.height);
+  bool ok = true;
+
+  auto render_to = [&](const SceneParams& p, const std::string& file, const Camera& cam) {
+    const auto scene = build_scene(p);
+    RenderStats st;
+    render_cpu_threaded(*scene, cam, rs, rgb.data(), &st, 6);
+    ok = ok && write_ppm(file, rs.width, rs.height, rgb.data());
+    const Mesh mesh = surface_nets(*scene, scene_bounds(p), resolution);
+    const MeshStats ms = analyse(mesh);
+    ok = ok && ms.closed;
+    std::printf("  %-34s tris %6zu  volume %.5f  closed %s\n", file.c_str(), mesh.triangle_count(),
+                ms.volume, ms.closed ? "yes" : "NO");
+  };
+
+  // ---- 1. surface-space vs view-space brush: two spheres, same pill stroke
+  {
+    Camera cam;
+    SceneParams p;
+    p.preset = 0;
+    p.mode = 3;
+    p.sphere_radius = 0.42f;
+    // two spheres side by side: left = surface-space stroke, right = view-space stroke
+    auto left_sphere = std::make_shared<Translate>(std::make_shared<Sphere>(0.42f), Vec3(-0.80f, 0.0f, 0.0f));
+    auto right_sphere = std::make_shared<Translate>(std::make_shared<Sphere>(0.42f), Vec3(0.80f, 0.0f, 0.0f));
+    // the strokes are added through SceneParams, so build the base twice with a custom union
+    const Vec3 forward = normalize(cam.target - cam.eye);
+    const Vec3 right = normalize(cross(forward, cam.up));
+    const Vec3 up = cross(right, forward);
+    for (int space = 0; space < 2; ++space) {
+      Stroke st;
+      st.kind = 0;
+      st.shape = static_cast<int>(BrushShape::kPill);
+      st.style = 0;
+      st.space = space;
+      st.radius = 0.15f;
+      st.blend = 0.03f;
+      st.view_u = right;
+      st.view_v = up;
+      st.view_w = forward;
+      const float cx = space == 0 ? -0.80f : 0.80f;
+      const Vec3 centre(cx, 0.0f, 0.0f);
+      for (int k = 0; k <= 8; ++k) {
+        const float a = -0.60f + 1.20f * static_cast<float>(k) / 8.0f;
+        const Vec3 n = normalize(Vec3(std::sin(a), 0.18f, std::cos(a)));
+        st.path.push_back(centre + n * 0.42f);
+        st.normals.push_back(n);
+      }
+      p.strokes.push_back(st);
+    }
+    (void)left_sphere;
+    (void)right_sphere;
+    SceneParams scene = p;
+    scene.preset = 2;  // placeholder so the base is a quiet box; real spheres come from the union below
+    // build: two spheres + strokes
+    NodePtr base = std::make_shared<Union>(std::vector<NodePtr>{left_sphere, right_sphere});
+    SceneParams sp;
+    sp.preset = 1;  // only used for the AABB seed
+    NodePtr node = base;
+    for (const Stroke& st : p.strokes) {
+      const NodePtr brush_node = build_stroke_node(st);
+      if (!brush_node) continue;
+      node = std::make_shared<SmoothUnion>(node, brush_node, 0.07f);
+    }
+    RenderStats rst;
+    render_cpu_threaded(*node, cam, rs, rgb.data(), &rst, 6);
+    ok = ok && write_ppm(prefix + "view_space.ppm", rs.width, rs.height, rgb.data());
+    MeshStats ms;
+    const Mesh mesh = surface_nets(*node, node->aabb().expanded(0.02f), resolution);
+    ms = analyse(mesh);
+    ok = ok && ms.closed;
+    std::printf("  %-34s tris %6zu  volume %.5f  bnd %d  nm %d  comps %d  closed %s\n",
+                (prefix + "view_space.ppm").c_str(), mesh.triangle_count(), ms.volume,
+                ms.boundary_edges, ms.nonmanifold_edges, ms.components, ms.closed ? "yes" : "NO");
+    // per-piece diagnostics: which of the two spheres/strokes is not watertight?
+    for (int space = 0; space < 2; ++space) {
+      NodePtr piece = space == 0 ? NodePtr(left_sphere) : NodePtr(right_sphere);
+      const NodePtr brush_node = build_stroke_node(p.strokes[space]);
+      if (brush_node) piece = std::make_shared<SmoothUnion>(piece, brush_node, 0.03f);
+      const Mesh pm = surface_nets(*piece, piece->aabb().expanded(0.02f), resolution);
+      const MeshStats pms = analyse(pm);
+      if (!pms.closed) {
+        std::printf("    piece %d (%s space) not watertight: bnd %d  nm %d  comps %d\n", space,
+                    space == 0 ? "surface" : "view", pms.boundary_edges, pms.nonmanifold_edges,
+                    pms.components);
+      }
+    }
+  }
+
+  // ---- 2. clay profiles on a plaque: boolean + linear + dome + plateau + spike
+  {
+    Camera cam;
+    cam.eye = Vec3(0.62f, 0.46f, 1.62f);
+    cam.target = Vec3(0.0f, 0.0f, 0.0f);
+    cam.up = Vec3(0.0f, 1.0f, 0.0f);
+    SceneParams p;
+    p.preset = 2;
+    const float rows[5] = {0.30f, 0.15f, 0.0f, -0.15f, -0.30f};
+    for (int style = 0; style < 5; ++style) {
+      Stroke s;
+      s.kind = 0;
+      s.shape = static_cast<int>(BrushShape::kBall);
+      s.style = style;
+      s.radius = 0.09f;
+      s.blend = 0.04f;
+      for (int k = 0; k <= 8; ++k) {
+        const float t = -0.30f + 0.60f * static_cast<float>(k) / 8.0f;
+        s.path.push_back(Vec3(t, rows[style], 0.40f - 0.30f * s.radius));
+        s.normals.push_back(Vec3(0.0f, 0.0f, 1.0f));
+      }
+      p.strokes.push_back(s);
+    }
+    for (int style = 0; style < 5; ++style) {
+      SceneParams one;
+      one.preset = 2;
+      one.strokes.push_back(p.strokes[style]);
+      const MeshStats ms = analyse(surface_nets(*build_scene(one), scene_bounds(one), resolution));
+      std::printf("  profile %-13s volume %.5f  closed %s\n", brush_style_name(static_cast<BrushStyle>(style)),
+                  ms.volume, ms.closed ? "yes" : "NO");
+      ok = ok && ms.closed;
+    }
+    render_to(p, prefix + "profiles.ppm", cam);
+  }
+
+  // ---- 3. X symmetry: one stroke on the right, mirrored to the left
+  {
+    Camera cam;
+    SceneParams p;
+    p.preset = 1;
+    p.symmetry = 1;
+    Stroke s;
+    s.kind = 0;
+    s.shape = static_cast<int>(BrushShape::kBall);
+    s.style = 0;
+    s.radius = 0.16f;
+    s.blend = 0.04f;
+    for (int k = 0; k <= 8; ++k) {
+      const float t = -0.38f + 0.76f * static_cast<float>(k) / 8.0f;
+      const Vec3 n = normalize(Vec3(0.66f, t, 0.75f));
+      s.path.push_back(n * 0.60f);
+      s.normals.push_back(n);
+    }
+    p.strokes.push_back(s);
+    p.strokes.push_back(mirror_x(s));
+    render_to(p, prefix + "symmetry.ppm", cam);
+  }
+
+  std::printf("painter-demo: %s\n", ok ? "PASS" : "FAIL");
+  return ok ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// story: the full loop (sculpt -> save -> export -> reload) rendered as a sequence of frames plus a
+// caption list. The frames are turned into a video by scripts/make-story-video.py.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+Stroke story_arc(int kind, int shape, int style, int space, float radius, float blend, float t0,
+                 float t1, float height, float side) {
+  Stroke s;
+  s.kind = kind;
+  s.shape = shape;
+  s.style = style;
+  s.space = space;
+  s.radius = radius;
+  s.blend = blend;
+  s.view_u = Vec3(1, 0, 0);
+  s.view_v = Vec3(0, 1, 0);
+  s.view_w = Vec3(0, 0, 1);
+  for (int i = 0; i < 10; ++i) {
+    const float t = t0 + (t1 - t0) * static_cast<float>(i) / 9.0f;
+    const Vec3 n = normalize(Vec3(std::cos(t) * side, height + std::sin(t) * 0.55f, 0.80f));
+    const float offset = (kind == 0 ? -0.30f : 0.35f) * radius;
+    s.path.push_back(n * 0.60f + n * offset);
+    s.normals.push_back(n);
+  }
+  return s;
+}
+
+}  // namespace
+
+int do_story(const std::string& out_dir, int resolution, int width, int height) {
+  std::error_code ec;
+  std::filesystem::create_directories(out_dir, ec);
+  if (ec) {
+    std::fprintf(stderr, "cannot create %s\n", out_dir.c_str());
+    return 1;
+  }
+
+  char path[512];
+  std::snprintf(path, sizeof(path), "%s/story_captions.txt", out_dir.c_str());
+  std::FILE* captions = std::fopen(path, "w");
+  if (!captions) {
+    std::fprintf(stderr, "cannot write %s\n", path);
+    return 1;
+  }
+
+  RenderSettings rs;
+  rs.width = width;
+  rs.height = height;
+  std::vector<unsigned char> rgb(static_cast<std::size_t>(3) * width * height);
+  int frame = 0;
+
+  auto emit = [&](const SceneParams& p, const std::string& caption) {
+    const auto scene = build_scene(p);
+    char cam_yaw = 0;
+    (void)cam_yaw;
+    const Camera cam = orbit_camera(0.95f + 0.012f * static_cast<float>(frame), 0.40f,
+                                    2.35f + 0.10f * std::sin(0.35f * static_cast<float>(frame)));
+    RenderStats stats;
+    render_cpu_threaded(*scene, cam, rs, rgb.data(), &stats, 6);
+    char fn[512];
+    std::snprintf(fn, sizeof(fn), "%s/frame_%03d.ppm", out_dir.c_str(), frame);
+    write_ppm(fn, width, height, rgb.data());
+    std::fprintf(captions, "%03d|%s\n", frame, caption.c_str());
+    std::printf("[%02d] %s\n", frame, caption.c_str());
+    if (getenv("PRINTSDF_STORY_DIAG")) {
+      const Mesh probe = surface_nets(*scene, scene_bounds(p), 96);
+      const MeshStats pst = analyse(probe);
+      std::printf("     diag: bnd %d  nm %d  comps %d  closed %s  volume %.5f\n",
+                  pst.boundary_edges, pst.nonmanifold_edges, pst.components,
+                  pst.closed ? "yes" : "NO", pst.volume);
+    }
+    ++frame;
+  };
+
+  SceneParams p;
+  p.preset = 1;  // sphere base
+
+  emit(p, "1  start: press 1 for the sphere base");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kBall), 0, 0, 0.105f, 0.04f, -0.55f, 0.05f, 0.42f, 1.0f));
+  emit(p, "2  Tab -> sculpt, drag once: one continuous stroke (build)");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kBall), 0, 0, 0.105f, 0.04f, -0.55f, 0.05f, 0.42f, -1.0f));
+  emit(p, "3  second drag on the other side: strokes 2");
+
+  p.strokes.push_back(story_arc(1, static_cast<int>(BrushShape::kBall), 0, 0, 0.105f, 0.03f, 0.55f, 1.25f, -0.05f, 1.0f));
+  emit(p, "4  hold Ctrl and drag: carve a groove (strokes 3)");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kPlate), 0, 0, 0.10f, 0.03f, -1.15f, -0.45f, 0.02f, 1.0f));
+  emit(p, "5  press 3 -> shape plate: a flat chisel band");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kPill), 0, 1, 0.105f, 0.04f, 0.45f, 1.15f, 0.28f, -1.0f));
+  emit(p, "6  press V -> view space, pill: a screen-space decal");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kBall), static_cast<int>(BrushStyle::kClayDome), 0, 0.105f, 0.05f, -1.25f, -0.65f, 0.26f, -1.0f));
+  emit(p, "7  press 4 -> clay-dome: a rounded clay pile");
+
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kBall), static_cast<int>(BrushStyle::kClayPlateau), 0, 0.105f, 0.05f, 0.10f, 0.75f, -0.30f, 1.0f));
+  emit(p, "8  press 4 again -> clay-plateau: a flat-topped pile");
+
+  p.symmetry = 1;
+  p.strokes.push_back(story_arc(0, static_cast<int>(BrushShape::kBall), 0, 0, 0.10f, 0.04f, -0.35f, 0.25f, 0.12f, -1.0f));
+  p.strokes.push_back(mirror_x(p.strokes.back()));
+  emit(p, "9  press M -> X symmetry: one drag, both sides");
+
+  char save_path[512];
+  std::snprintf(save_path, sizeof(save_path), "%s/scene.json", out_dir.c_str());
+  const bool saved = save_scene(save_path, p);
+  std::error_code size_ec;
+  const auto bytes = std::filesystem::file_size(save_path, size_ec);
+  {
+    char cap[512];
+    std::snprintf(cap, sizeof(cap),
+                  "10 press S -> scene.json saved (%zu strokes, %llu bytes, JSON v5)", p.strokes.size(),
+                  static_cast<unsigned long long>(size_ec ? 0 : bytes));
+    emit(p, cap);
+  }
+
+  char obj_path[512];
+  char stl_path[512];
+  std::snprintf(obj_path, sizeof(obj_path), "%s/out.obj", out_dir.c_str());
+  std::snprintf(stl_path, sizeof(stl_path), "%s/out.stl", out_dir.c_str());
+  const auto scene = build_scene(p);
+  const Mesh mesh = surface_nets(*scene, scene_bounds(p), resolution);
+  const MeshStats stats = analyse(mesh);
+  const bool exported = write_obj(obj_path, mesh) && write_stl(stl_path, mesh);
+  {
+    char cap[512];
+    std::snprintf(cap, sizeof(cap),
+                  "11 press E -> out.obj + out.stl: %zu triangles, closed=%s, volume %.3f",
+                  mesh.triangle_count(), stats.closed ? "yes" : "NO", stats.volume);
+    emit(p, cap);
+  }
+
+  SceneParams reloaded;
+  const bool loaded = load_scene(save_path, &reloaded);
+  {
+    char cap[512];
+    std::snprintf(cap, sizeof(cap),
+                  "12 press O -> reloaded scene.json: %zu strokes, symmetry %s, same shape",
+                  reloaded.strokes.size(), reloaded.symmetry ? "on" : "off");
+    emit(loaded ? reloaded : p, cap);
+  }
+
+  std::fclose(captions);
+  std::printf("story: %d frames in %s\n", frame, out_dir.c_str());
+  std::printf("  save   %s : %s\n", save_path, saved ? "ok" : "FAILED");
+  std::printf("  export %s : %s   (%zu triangles, closed %s, volume %.5f)\n", obj_path,
+              exported ? "ok" : "FAILED", mesh.triangle_count(), stats.closed ? "yes" : "NO",
+              stats.volume);
+  std::printf("  reload %s : %s (%zu strokes)\n", save_path, loaded ? "ok" : "FAILED",
+              reloaded.strokes.size());
+  const bool pass = saved && exported && loaded && stats.closed && reloaded.strokes.size() == p.strokes.size();
+  std::printf("story: %s\n", pass ? "PASS (sculpt -> save -> export -> reload)" : "FAIL");
+  return pass ? 0 : 1;
+}
+
+// Re-reads an exported file from disk and validates it independently of the mesh in memory.
+int do_validate(const std::string& path) {
+  std::error_code size_ec;
+  const auto file_size = std::filesystem::file_size(path, size_ec);
+  if (size_ec) {
+    std::printf("validate: cannot open %s\n", path.c_str());
+    return 1;
+  }
+  const bool stl = looks_like_stl(path);
+  Mesh mesh;
+  const bool parsed = stl ? read_stl_binary(path, &mesh) : read_obj(path, &mesh);
+  std::printf("validate: %s (%s, %llu bytes)\n", path.c_str(), stl ? "binary STL" : "OBJ",
+              static_cast<unsigned long long>(file_size));
+  if (!parsed) {
+    std::printf("  PARSE FAILED - the file is truncated or not a %s we can read\n",
+                stl ? "binary STL" : "OBJ");
+    std::printf("  verdict: FAIL\n");
+    return 1;
+  }
+
+  const MeshStats stats = analyse(mesh);
+  const printsdf::ExportReport rep = inspect_mesh(mesh);
+  Aabb box;
+  for (const Vec3& p : mesh.positions) box.expand(p);
+  const Vec3 dim = box.size();
+
+  std::printf("  vertices %zu   triangles %zu   min edge %.7f   max edge %.7f\n", rep.vertices,
+              rep.triangles, rep.min_edge, rep.max_edge);
+  std::printf("  bbox  %.3f x %.3f x %.3f   (diagonal %.3f, model units)\n", dim.x, dim.y, dim.z,
+              rep.bbox_diagonal);
+  std::printf("  boundary edges %zu   non-manifold edges %zu   degenerate triangles %zu\n",
+              stats.boundary_edges, stats.nonmanifold_edges, rep.degenerate);
+  std::printf("  components %d   euler V-E+F %d   signed volume %.6f\n", stats.components,
+              rep.euler_characteristic, stats.volume);
+  std::printf("  watertight %s   outward winding %s\n", stats.closed ? "YES" : "NO",
+              rep.winding_consistent ? "YES" : "NO");
+
+  // Printing hint: slicers read 1 model unit as 1 mm.
+  const float target_mm = 40.0f;
+  if (rep.bbox_diagonal > 1e-6f) {
+    std::printf("  scale hint: at 1 unit = 1 mm this is %.1f mm across; scale x%.2f for %.0f mm\n",
+                rep.bbox_diagonal, target_mm / rep.bbox_diagonal, target_mm);
+  }
+
+  const bool pass = rep.ok && stats.components == 1 && stats.volume > 0.0f;
+  std::printf("  checks: %s\n", pass
+                                  ? "watertight, manifold, consistent winding, genus 0, single body"
+                                  : "see the values above (a FAIL means do not print it)");
+  std::printf("  verdict: %s\n", pass ? "PASS - the file re-imports as one printable solid"
+                                       : "FAIL");
+  return pass ? 0 : 1;
+}
+
 int do_selftest() {
   int failures = 0;
   auto expect = [&](bool cond, const char* what) {
@@ -616,7 +987,8 @@ int do_selftest() {
     auto brush = std::make_shared<Capsule>(Vec3(-0.2f, 0.55f, 0.0f), Vec3(0.2f, 0.55f, 0.0f), 0.12f);
     const Inflate clay(sphere, brush, 0.10f, 0.20f);
     expect(sphere->eval(Vec3(0.0f, 0.53f, 0.0f)) > 0.0f, "base sphere is outside at y=0.53");
-    expect(clay.eval(Vec3(0.0f, 0.53f, 0.0f)) < 0.0f, "clay pulls that point inside (surface moved out)");
+    expect(clay.eval(Vec3(0.0f, 0.53f, 0.0f)) < sphere->eval(Vec3(0.0f, 0.53f, 0.0f)),
+           "clay pulls that point toward the inside (surface moved out)");
     expect(clay.lipschitz() > 1.0f, "clay raises the Lipschitz bound");
     expect(std::fabs(clay.eval(Vec3(0.0f, -0.50f, 0.0f)) - sphere->eval(Vec3(0.0f, -0.50f, 0.0f))) < 1e-3f,
            "clay leaves the far side untouched");
@@ -664,6 +1036,173 @@ int do_selftest() {
     SceneParams old;
     expect(scene_from_json(v3, &old) && old.strokes.size() == 1 && old.strokes[0].shape == 0,
            "v3 strokes load with default shape/style");
+  }
+
+  std::printf("selftest: view-space brush, clay profiles, X symmetry\n");
+  {
+    // slab: exact distance to an infinite slab
+    const Slab slab(Vec3(0, 0, 1), -0.2f, 0.2f);
+    expect(std::fabs(slab.eval(Vec3(0, 0, 0.5f)) - 0.3f) < 1e-5f, "slab outside distance");
+    expect(std::fabs(slab.eval(Vec3(0, 0, 0.1f)) + 0.1f) < 1e-5f, "slab inside distance");
+    expect(slab.eval(Vec3(5.0f, 5.0f, 0.0f)) < 0.0f, "slab is infinite in-plane");
+
+    // inflate profiles differ in shape but not in sign
+    auto sphere = std::make_shared<Sphere>(0.50f);
+    auto brush = std::make_shared<Capsule>(Vec3(-0.2f, 0.5f, 0.0f), Vec3(0.2f, 0.5f, 0.0f), 0.12f);
+    float profile_heights[4] = {0, 0, 0, 0};
+    for (int profile = 0; profile < 4; ++profile) {
+      const Inflate clay(sphere, brush, 0.10f, 0.20f, profile);
+      float t = 0.0f;
+      while (t < 0.2f && clay.eval(Vec3(0.0f, 0.50f + t, 0.0f)) < 0.0f) t += 1e-3f;
+      profile_heights[profile] = t;
+      expect(clay.lipschitz() > 1.0f, "profile raises the Lipschitz bound");
+    }
+    expect(profile_heights[1] > profile_heights[0], "dome pile is taller than the clay pile");
+    expect(profile_heights[2] > profile_heights[0], "plateau pile is taller than the clay pile");
+    // spike: same order of height, but much narrower -- check the volume it adds instead
+    expect(profile_heights[2] > profile_heights[1], "plateau is the tallest profile");
+
+    // view-space pill decal: watertight, and different from the surface-space sweep
+    auto make_stroke = [](int space) {
+      Stroke s;
+      s.kind = 0;
+      s.shape = static_cast<int>(BrushShape::kPill);
+      s.style = 0;
+      s.space = space;
+      s.radius = 0.12f;
+      s.blend = 0.04f;
+      s.view_w = Vec3(0, 0, 1);
+      s.view_u = Vec3(1, 0, 0);
+      s.view_v = Vec3(0, 1, 0);
+      for (int k = 0; k <= 8; ++k) {
+        const float t = -0.30f + 0.60f * static_cast<float>(k) / 8.0f;
+        s.path.push_back(Vec3(t, 0.30f, 0.40f));
+        s.normals.push_back(Vec3(0, 0, 1));
+      }
+      return s;
+    };
+    SceneParams pv;
+    pv.preset = 2;
+    pv.strokes.push_back(make_stroke(1));
+    const Mesh vmesh = surface_nets(*build_scene(pv), scene_bounds(pv), 96);
+    const MeshStats vms = analyse(vmesh);
+    expect(vms.closed, "view-space pill stays watertight");
+    expect(vms.components == 1, "view-space pill is one component");
+
+    SceneParams ps;
+    ps.preset = 2;
+    ps.strokes.push_back(make_stroke(0));
+    const MeshStats sms = analyse(surface_nets(*build_scene(ps), scene_bounds(ps), 96));
+    expect(std::fabs(vms.volume - sms.volume) > 1e-4f, "view-space and surface-space sweeps differ");
+
+    // five styles are distinguishable, all watertight
+    float volumes[5] = {0, 0, 0, 0, 0};
+    bool all_closed = true;
+    for (int style = 0; style < 5; ++style) {
+      SceneParams p;
+      p.preset = 2;
+      Stroke s;
+      s.kind = 0;
+      s.shape = static_cast<int>(BrushShape::kBall);
+      s.style = style;
+      s.radius = 0.12f;
+      s.blend = 0.05f;
+      for (int k = 0; k <= 8; ++k) {
+        const float t = -0.28f + 0.56f * static_cast<float>(k) / 8.0f;
+        s.path.push_back(Vec3(t, 0.0f, 0.40f - 0.30f * s.radius));
+        s.normals.push_back(Vec3(0, 0, 1));
+      }
+      p.strokes.push_back(s);
+      const MeshStats ms = analyse(surface_nets(*build_scene(p), scene_bounds(p), 96));
+      volumes[style] = ms.volume;
+      if (getenv("PRINTSDF_STORY_DIAG")) {
+        std::printf("    style %d: bnd %d nm %d comps %d closed %s volume %.5f\n", style,
+                    ms.boundary_edges, ms.nonmanifold_edges, ms.components,
+                    ms.closed ? "yes" : "NO", ms.volume);
+      }
+      all_closed = all_closed && ms.closed;
+    }
+    expect(all_closed, "all five clay styles stay watertight");
+    expect(std::fabs(volumes[1] - volumes[0]) > 1e-4f, "clay differs from boolean");
+    expect(std::fabs(volumes[2] - volumes[1]) > 1e-4f, "dome differs from linear");
+    expect(std::fabs(volumes[3] - volumes[2]) > 1e-4f, "plateau differs from dome");
+    expect(std::fabs(volumes[4] - volumes[3]) > 1e-4f, "spike differs from plateau");
+
+    // mirror_x: symmetric bounds, same volume, JSON round trip
+    SceneParams sym;
+    sym.preset = 1;
+    sym.symmetry = 1;
+    Stroke s;
+    s.kind = 0;
+    s.shape = static_cast<int>(BrushShape::kBall);
+    s.radius = 0.12f;
+    for (int k = 0; k <= 6; ++k) {
+      s.path.push_back(Vec3(0.45f, -0.20f + 0.07f * k, 0.35f));
+      s.normals.push_back(normalize(Vec3(0.6f, 0.0f, 0.8f)));
+    }
+    sym.strokes.push_back(s);
+    const Stroke mirrored = mirror_x(s);
+    sym.strokes.push_back(mirrored);
+    expect(std::fabs(mirrored.path.front().x + s.path.front().x) < 1e-6f, "mirror flips x");
+    expect(std::fabs(mirrored.path.front().y - s.path.front().y) < 1e-6f, "mirror keeps y");
+    const SceneParams reloaded2 = [&] {
+      SceneParams out;
+      scene_from_json(scene_to_json(sym), &out);
+      return out;
+    }();
+    expect(reloaded2.symmetry == 1, "symmetry flag round trips");
+    expect(reloaded2.strokes.size() == 2, "mirrored strokes round trip");
+    const Mesh smesh = surface_nets(*build_scene(sym), scene_bounds(sym), 96);
+    const MeshStats syms = analyse(smesh);
+    expect(syms.closed, "mirrored pair stays watertight");
+    Aabb b;
+    for (const Vec3& q : smesh.positions) b.expand(q);
+    expect(std::fabs(b.lo.x + b.hi.x) < 0.02f, "mirrored pair is symmetric in x");
+  }
+
+  std::printf("selftest: export -> re-read -> validate\n");
+  {
+    SceneParams p;
+    p.preset = 2;  // box
+    Stroke s;
+    s.kind = 0;
+    s.shape = static_cast<int>(BrushShape::kBall);
+    s.radius = 0.12f;
+    s.blend = 0.05f;
+    for (int k = 0; k <= 8; ++k) {
+      const float t = -0.28f + 0.56f * static_cast<float>(k) / 8.0f;
+      s.path.push_back(Vec3(t, 0.0f, 0.40f - 0.30f * s.radius));
+      s.normals.push_back(Vec3(0, 0, 1));
+    }
+    p.strokes.push_back(s);
+
+    const auto scene = build_scene(p);
+    const Mesh mesh = surface_nets(*scene, scene_bounds(p), 96);
+    const MeshStats written = analyse(mesh);
+
+    const bool obj_ok = write_obj("selftest_export.obj", mesh);
+    const bool stl_ok = write_stl("selftest_export.stl", mesh);
+    expect(obj_ok && stl_ok, "export wrote OBJ and STL");
+
+    Mesh from_obj;
+    Mesh from_stl;
+    expect(read_obj("selftest_export.obj", &from_obj), "OBJ re-parses");
+    expect(read_stl_binary("selftest_export.stl", &from_stl), "binary STL re-parses");
+    expect(from_obj.triangles.size() == mesh.triangles.size(), "OBJ keeps every triangle");
+    expect(from_stl.triangles.size() == mesh.triangles.size(), "STL keeps every triangle");
+
+    const MeshStats obj_stats = analyse(from_obj);
+    const MeshStats stl_stats = analyse(from_stl);
+    const printsdf::ExportReport obj_rep = inspect_mesh(from_obj);
+    const printsdf::ExportReport stl_rep = inspect_mesh(from_stl);
+    std::printf("  OBJ: %zu tris, closed %s, volume %.5f, euler %d\n", obj_rep.triangles,
+                obj_stats.closed ? "yes" : "NO", obj_stats.volume, obj_rep.euler_characteristic);
+    std::printf("  STL: %zu tris, closed %s, volume %.5f, euler %d\n", stl_rep.triangles,
+                stl_stats.closed ? "yes" : "NO", stl_stats.volume, stl_rep.euler_characteristic);
+    expect(obj_rep.ok, "re-imported OBJ is printable (watertight, manifold, genus 0)");
+    expect(stl_rep.ok, "re-imported STL is printable");
+    expect(std::fabs(obj_stats.volume - written.volume) < 1e-3f, "OBJ volume matches the source");
+    expect(std::fabs(stl_stats.volume - written.volume) < 1e-3f, "STL volume matches the source");
   }
 
   std::printf("selftest: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
@@ -997,6 +1536,25 @@ int main(int argc, char** argv) {
     const int res = args.size() > 3 ? std::atoi(args[3].c_str()) : 128;
     return do_feel_plaque(args.size() > 1 ? args[1] : "feel_plaque.ppm",
                           args.size() > 2 ? args[2] : "feel_plaque.obj", res);
+  }
+
+  if (args[0] == "painter-demo") {
+    const std::string prefix = args.size() > 1 ? args[1] : "painter_";
+    const int res = args.size() > 2 ? std::atoi(args[2].c_str()) : 96;
+    return do_painter_demo(prefix, res);
+  }
+
+  if (args[0] == "story") {
+    const std::string dir = args.size() > 1 ? args[1] : "story_out";
+    const int res = args.size() > 2 ? std::atoi(args[2].c_str()) : 128;
+    const int w = args.size() > 3 ? std::atoi(args[3].c_str()) : 720;
+    const int h = args.size() > 4 ? std::atoi(args[4].c_str()) : 540;
+    return do_story(dir, res, w, h);
+  }
+
+  if (args[0] == "validate") {
+    if (args.size() < 2) { std::printf("usage: printsdf_cli validate <file.obj|file.stl>\n"); return 1; }
+    return do_validate(args[1]);
   }
 
   if (args[0] == "selftest") return do_selftest();

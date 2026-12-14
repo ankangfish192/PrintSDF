@@ -10,6 +10,10 @@ struct StrokeBuildOptions {
   int kind = 0;                 // 0 add, 1 carve
   int shape = 0;                // BrushShape
   int style = 0;                // BrushStyle
+  int space = 0;                // BrushSpace (0 surface, 1 view)
+  Vec3 view_u{1, 0, 0};         // camera basis, used when space == 1
+  Vec3 view_v{0, 1, 0};
+  Vec3 view_w{0, 0, 1};
   float radius = 0.14f;
   float blend = 0.06f;
   float spacing_factor = 0.0f;  // 0 = pick automatically from the shape

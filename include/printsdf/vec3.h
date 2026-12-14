@@ -35,13 +35,18 @@ inline Vec3 normalize(const Vec3& v) {
 }
 
 inline Vec3 vabs(const Vec3& v) { return {std::fabs(v.x), std::fabs(v.y), std::fabs(v.z)}; }
-inline Vec3 vmax(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
-inline Vec3 vmin(const Vec3& a, const Vec3& b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
-inline float max_component(const Vec3& v) { return std::max(v.x, std::max(v.y, v.z)); }
-inline float min_component(const Vec3& v) { return std::min(v.x, std::min(v.y, v.z)); }
+inline Vec3 vmax(const Vec3& a, const Vec3& b) {
+  return {(std::max)(a.x, b.x), (std::max)(a.y, b.y), (std::max)(a.z, b.z)};
+}
+inline Vec3 vmin(const Vec3& a, const Vec3& b) {
+  return {(std::min)(a.x, b.x), (std::min)(a.y, b.y), (std::min)(a.z, b.z)};
+}
+inline float max_component(const Vec3& v) { return (std::max)(v.x, (std::max)(v.y, v.z)); }
+inline float min_component(const Vec3& v) { return (std::min)(v.x, (std::min)(v.y, v.z)); }
 inline Vec3 lerp(const Vec3& a, const Vec3& b, float t) { return a + (b - a) * t; }
 
-// Axis-aligned bounding box. `empty()` is the identity for `expand`.
+// Axis-aligned bounding box. `expand()` unions a point or another box.
+// NOTE: std::max/min are written as (std::max) on purpose -- windows.h defines min/max macros.
 struct Aabb {
   Vec3 lo{ std::numeric_limits<float>::infinity(),  std::numeric_limits<float>::infinity(),  std::numeric_limits<float>::infinity()};
   Vec3 hi{-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};

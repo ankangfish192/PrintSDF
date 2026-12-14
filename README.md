@@ -1,5 +1,7 @@
 # PrintSDF
 
+[![build-and-test](https://github.com/cici-lab/PrintSDF/actions/workflows/ci.yml/badge.svg)](https://github.com/cici-lab/PrintSDF/actions/workflows/ci.yml)
+
 **A manufacturability-aware SDF modeling tool with in-domain defect detection and repair.**
 
 CS440/SE440 Computer Graphics — Final Project (Option 2, difficulty ★★½).
@@ -24,6 +26,9 @@ checked instead of assumed.
 | **Sculpting P1**: continuous drag strokes (capsule chains), brush cursor, Ctrl-invert, undo/redo | **done** |
 | **Brush shapes (A)**: ball / box / plate / rod / cone sweeps, oriented by the surface normal | **done** |
 | **Clay feel (C)**: inflate/deflate along the normal (smooth bulge instead of a welded blob) | **done** |
+| **View-space brush (B)**: screen-space 2D footprint (`V`), decal / relief strokes | **done** - see `docs/painter-tools.png` |
+| **Clay profiles**: boolean / clay / dome / plateau / spike (key `4`) | **done** |
+| **X symmetry** (`M`): one stroke, mirrored across x = 0 | **done** |
 | **Sculpt loop**: orbit/zoom + keys drive radius, box size, blend width, CSG mode | **done** |
 | **Six showcase models** (keys 1-6, all rotatable / savable / exportable) | **done** - see `docs/presets-grid.png` |
 | **Save / load** (`scene.json`, including which preset is active) | **done** |
@@ -123,8 +128,10 @@ Two modes: **ORBIT** (default) and **SCULPT** (`Tab`, or hold `Space`).
 | **left drag** | SCULPT: paint a continuous stroke (ORBIT: rotate) |
 | **right / middle drag** | orbit, in either mode (so you can turn while sculpting) |
 | `1` / `2` | SCULPT: Build brush / Carve brush (ORBIT: preset `1`) |
-| `3` | SCULPT: cycle brush shape - ball, box, plate, rod, cone |
-| `4` | SCULPT: cycle feel - boolean (smooth union) or clay (inflate along the normal) |
+| `3` | SCULPT: cycle brush shape - ball, box, plate, rod, cone, pill |
+| `4` | SCULPT: cycle feel - boolean, clay, clay-dome, clay-plateau, clay-spike |
+| `V` | SCULPT: brush space - **surface** (follows the normal) or **view** (screen-space decal) |
+| `M` | SCULPT: X symmetry - every committed stroke is mirrored across x = 0 |
 | `Ctrl` (held) | invert the brush while painting |
 | `[` / `]` | brush radius -/+ |
 | `,` / `.` | stroke strength (blend width) -/+ |
@@ -154,6 +161,37 @@ Two modes: **ORBIT** (default) and **SCULPT** (`Tab`, or hold `Space`).
 ./build/printsdf_cli selftest              # save -> load -> render -> export round trip
 ```
 
+## Export and how to prove the files are usable
+
+Export is a conversion, not a guarantee, so every export is checked twice:
+
+```powershell
+.\build\printsdf_cli.exe export out.obj 128       # dual-grid surface nets -> OBJ
+.\build\printsdf_cli.exe export out.stl 128       # ... and binary STL
+.\build\printsdf_cli.exe validate out.obj         # re-read the file from disk and check it
+python scripts\validate-with-trimesh.py out.obj out.stl   # independent third-party check
+```
+
+`validate` re-parses the written file (welding the unindexed STL vertices), then reports boundary
+edges, non-manifold edges, degenerate triangles, Euler characteristic, winding and volume, plus a
+print-scale hint (1 model unit = 1 mm in slicers). It passes only for a single watertight, manifold,
+outward-oriented, genus-0 solid - and it fails truncated files and meshes with a missing face, which
+keeps it honest. The full evidence package (Blender / 3D Builder / slicer steps) is in
+`docs/export-validation.zh.md`.
+
+## End-to-end demo
+
+`docs/demo/story.mp4` is a 24 s captioned walkthrough of one session: sculpt -> save (`scene.json`)
+-> export (`out.obj` + `out.stl`, watertight report) -> reload. The twelve frames are rendered by
+the same engine, and the numbers in the captions come from the run itself.
+
+```powershell
+.\build\printsdf_cli.exe story story_out 128 720 540   # regenerate frames + files
+python scripts/make-story-video.py                      # rebuild docs/demo/story.mp4
+```
+
+See `docs/demo/README.md` for the step list; `docs/demo/storyboard.png` is the contact sheet.
+
 ## Verify the build
 
 ```bash
@@ -162,6 +200,7 @@ Two modes: **ORBIT** (default) and **SCULPT** (`Tab`, or hold `Space`).
 ./build/printsdf_cli stroke-sim out.obj 96      # one drag -> one stroke, watertight
 ./build/printsdf_cli brush-shapes brush_ 96     # five cross-sections, all watertight
 ./build/printsdf_cli clay-demo clay.obj 96      # boolean vs clay volume
+./build/printsdf_cli validate out.obj               # independent re-read + printable checks
 ./build/printsdf_cli shape-plaque p.ppm p.obj 128   # five cross-sections on one plaque
 ./build/printsdf_cli feel-plaque  p.ppm p.obj 128   # boolean vs clay on one plaque
 ```
@@ -171,7 +210,11 @@ and stroke `boundary 0, non-manifold 0, closed yes`; brush-shape volumes
 ball 0.9536 / box 0.9687 / plate 0.9107 / rod 0.9060 / cone 0.9260; clay 1.0075 vs boolean 0.9536.
 
 Figures: `docs/presets-grid.png` (six models), `docs/sculpt-tutorial.png` (four sculpting steps),
-`docs/brush-shapes.png` (five brush cross-sections and the two feels).
+`docs/brush-shapes.png` (five brush cross-sections and the two feels), `docs/painter-tools.png`
+(view-space brush, clay profiles, X symmetry).
+
+Acceptance checklist for the painter tools (commands, expected numbers, GUI steps):
+`docs/verify-painter-tools.zh.md`.
 
 ## Layout
 

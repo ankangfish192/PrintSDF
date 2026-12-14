@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -26,8 +27,9 @@ enum class BrushShape {
   kBall = 0,   // capsule chain (round)
   kBox,        // oriented cubes -> square rod
   kPlate,      // flat oriented slab -> chisel / ribbon
-  kRod,        // thin square rod -> fine grooves / details
+  kRod,        // thin square rod -> fine grooves
   kCone,       // tapered round cone chain -> horn / spike
+  kPill,       // round 2D footprint extruded along an axis -> decal (view-space brush)
   kCount
 };
 
@@ -35,22 +37,42 @@ const char* brush_shape_name(BrushShape shape);
 
 // How the brush combines with the model.
 enum class BrushStyle {
-  kBoolean = 0,  // smooth union / smooth subtraction (what P1 did)
-  kClay,         // inflate/deflate along the normal: f' = f - amount * weight
+  kBoolean = 0,  // smooth union / smooth subtraction
+  kClayLinear,   // inflate with a linear falloff (the original clay)
+  kClayDome,     // inflate with a dome profile: a rounded pile
+  kClayPlateau,  // flat-topped pile with a linear skirt
+  kClaySpike,    // concentrated spike
   kCount
 };
 
 const char* brush_style_name(BrushStyle style);
 
+// Where the brush cross-section is oriented.
+enum class BrushSpace {
+  kSurface = 0,  // follow the surface normal (3D sculpting)
+  kView,         // follow the camera (screen-space / decal, relief)
+  kCount
+};
+
+const char* brush_space_name(BrushSpace space);
+
 struct Stroke {
   int kind = 0;                 // 0 add, 1 carve
   int shape = 0;                // BrushShape
   int style = 0;                // BrushStyle
+  int space = 0;                // BrushSpace
   float radius = 0.12f;
   float blend = 0.05f;
   std::vector<Vec3> path;       // >= 1 point; consecutive points become segments
-  std::vector<Vec3> normals;    // optional per-point surface normals (orient non-round shapes)
+  std::vector<Vec3> normals;    // per-point surface normals (orientation in surface space)
+  // Camera basis captured when the stroke started (used when space == kView).
+  Vec3 view_u{1, 0, 0};
+  Vec3 view_v{0, 1, 0};
+  Vec3 view_w{0, 0, 1};
 };
+
+// Mirror a stroke across the YZ plane (x -> -x). Used by the symmetry mode.
+Stroke mirror_x(const Stroke& stroke);
 
 struct SceneParams {
   int preset = 0;
@@ -60,6 +82,7 @@ struct SceneParams {
   float box_height = 0.16f;
   float blend_k = 0.20f;
   float twist = 0.0f;
+  int symmetry = 0;             // 1 = every committed stroke is mirrored across x = 0
   std::vector<Stroke> strokes;
 
   std::size_t add_count() const;

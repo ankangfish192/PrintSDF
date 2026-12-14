@@ -117,6 +117,17 @@ cd PrintSDF
 
 图见 [docs/brush-shapes.png](brush-shapes.png)。
 
+## 6.6 屏幕空间笔刷、黏土轮廓、左右对称（B / profile / symmetry）
+
+| 键 | 作用 | 说明 |
+|---|---|---|
+| `V` | 切换笔刷空间：**surface**（贴表面，3D 雕刻）/ **view**（贴屏幕，贴花/浮雕） | view 模式下截面按屏幕定，深度沿视线不变 |
+| `4` | 循环 5 种手感：boolean / clay / clay-dome / clay-plateau / clay-spike | 同一路径，堆积形状不同 |
+| `M` | 开/关 X 轴对称 | 一笔落两次，左右镜像，`Z` 一次撤销两条 |
+
+`3` 的形状循环现在多了 **pill**（屏幕上的圆形贴片，配合 `V` 使用最直观）。
+图见 [docs/painter-tools.png](painter-tools.png)。
+
 ## 7. 手感调参（这段最实用）
 
 | 你想做的事 | 建议参数 |

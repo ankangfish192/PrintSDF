@@ -6,6 +6,7 @@
 #include <fstream>
 #include <thread>
 #include <vector>
+#include <string>
 
 namespace printsdf {
 

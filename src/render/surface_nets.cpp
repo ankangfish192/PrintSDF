@@ -8,6 +8,10 @@
 #include <map>
 #include <numeric>
 #include <unordered_map>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace printsdf {
 

@@ -1,6 +1,7 @@
 #include "printsdf/primitives.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace printsdf {
 
