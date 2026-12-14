@@ -84,6 +84,7 @@ struct SceneParams {
   float twist = 0.0f;
   int symmetry = 0;             // 1 = every committed stroke is mirrored across x = 0
   std::vector<Stroke> strokes;
+  std::string import_path;      // non-empty: imported mesh (OBJ/STL) replaces the base
 
   std::size_t add_count() const;
   std::size_t carve_count() const;

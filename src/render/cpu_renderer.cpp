@@ -1,4 +1,5 @@
 #include "render/cpu_renderer.h"
+#include "render/heat_palette.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,8 +13,23 @@ namespace printsdf {
 
 namespace {
 
+bool intersects(const Aabb& b, Vec3 origin, Vec3 dir) {
+  float first = 0, last = std::numeric_limits<float>::infinity();
+  auto slab = [&](float lo, float hi, float pos, float d) {
+    if (d == 0) return pos >= lo && pos <= hi;
+    float a = (lo - pos) / d, z = (hi - pos) / d;
+    if (a > z) std::swap(a, z);
+    first = std::max(first, a);
+    last = std::min(last, z);
+    return first <= last;
+  };
+  return slab(b.lo.x, b.hi.x, origin.x, dir.x) && slab(b.lo.y, b.hi.y, origin.y, dir.y) &&
+         slab(b.lo.z, b.hi.z, origin.z, dir.z);
+}
+
 bool trace(const SdfNode& node, const Vec3& origin, const Vec3& dir, const RenderSettings& s,
            float* t_hit, long long* evals) {
+  if (s.bounds && !intersects(*s.bounds, origin, dir)) return false;
   const float k = node.lipschitz();
   float t = 0.0f;
   for (int i = 0; i < s.max_steps; ++i) {
@@ -43,6 +59,7 @@ void render_band(const SdfNode& node, const Camera& camera, const RenderSettings
 
   long long local_evals = 0, local_misses = 0;
   for (int y = y0; y < y1; ++y) {
+    if (settings.cancel && settings.cancel->load(std::memory_order_relaxed)) break;
     for (int x = 0; x < settings.width; ++x) {
       const float u = (2.0f * (x + 0.5f) / settings.width - 1.0f) * aspect * half_height;
       const float v = (1.0f - 2.0f * (y + 0.5f) / settings.height) * half_height;
@@ -50,18 +67,30 @@ void render_band(const SdfNode& node, const Camera& camera, const RenderSettings
 
       float t = 0.0f;
       Vec3 color = background(dir);
+      Sample sample;
       if (trace(node, camera.eye, dir, settings, &t, &local_evals)) {
         const Vec3 p = camera.eye + dir * t;
         const Vec3 n = node.normal(p);
         const float diffuse = std::max(0.0f, dot(n, light));
-        const float rim = std::pow(1.0f - std::max(0.0f, dot(n, -dir)), 3.0f);
-        const float up_bias = 0.5f + 0.5f * n.y;  // fake sky occlusion
-        const Vec3 albedo(0.82f, 0.45f, 0.34f);
-        color = albedo * (0.12f + 0.75f * diffuse * up_bias) + Vec3(0.25f, 0.35f, 0.5f) * rim * 0.4f;
-        color = color * std::clamp(1.0f - 0.05f * t, 0.55f, 1.0f);
+        if (settings.heat.mode != Mode::Normal) {
+          sample = probe(node, p, n, settings.heat, settings.preview);
+          color = palette(sample, settings.heat) * (0.72f + 0.28f * diffuse);
+          if (stats) {
+            stats->unknown += !sample.known();
+            stats->risks += risky(sample, settings.heat);
+          }
+        } else {
+          sample.status = Quality::Valid;
+          const float rim = std::pow(1.0f - std::max(0.0f, dot(n, -dir)), 3.0f);
+          const float up_bias = 0.5f + 0.5f * n.y;  // fake sky occlusion
+          const Vec3 albedo(0.82f, 0.45f, 0.34f);
+          color = albedo * (0.12f + 0.75f * diffuse * up_bias) + Vec3(0.25f, 0.35f, 0.5f) * rim * 0.4f;
+          color = color * std::clamp(1.0f - 0.05f * t, 0.55f, 1.0f);
+        }
       } else {
         ++local_misses;
       }
+      if (settings.samples) settings.samples[y * settings.width + x] = sample;
       const int idx = 3 * (y * settings.width + x);
       rgb[idx + 0] = static_cast<unsigned char>(std::clamp(color.x, 0.0f, 1.0f) * 255.0f + 0.5f);
       rgb[idx + 1] = static_cast<unsigned char>(std::clamp(color.y, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -91,14 +120,32 @@ void render_cpu_threaded(const SdfNode& node, const Camera& camera, const Render
     return;
   }
   std::vector<std::thread> pool;
-  for (int i = 0; i < workers; ++i) {
-    const int y0 = settings.height * i / workers;
-    const int y1 = settings.height * (i + 1) / workers;
-    pool.emplace_back([&, y0, y1] { render_band(node, camera, settings, rgb, nullptr, y0, y1); });
+  std::vector<RenderStats> partial(workers);
+  std::atomic<int> row{0};
+  auto work = [&](int i) {
+    while (!settings.cancel || !settings.cancel->load(std::memory_order_relaxed)) {
+      const int y = row.fetch_add(4);
+      if (y >= settings.height) break;
+      render_band(node, camera, settings, rgb, &partial[i], y, std::min(y + 4, settings.height));
+    }
+  };
+  try {
+    for (int i = 1; i < workers; ++i) pool.emplace_back(work, i);
+  } catch (...) {
+    for (auto& t : pool) t.join();
+    throw;
   }
+  work(0);
   for (auto& t : pool) t.join();
-  if (stats) stats->rays = static_cast<long long>(settings.width) * settings.height;
-  // Stats are approximate in threaded mode; re-measure on demand with workers == 1.
+  if (stats) {
+    stats->rays = static_cast<long long>(settings.width) * settings.height;
+    for (auto& s : partial) {
+      stats->misses += s.misses;
+      stats->field_evaluations += s.field_evaluations;
+      stats->unknown += s.unknown;
+      stats->risks += s.risks;
+    }
+  }
 }
 
 bool write_ppm(const std::string& path, int width, int height, const unsigned char* rgb) {

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <atomic>
+#include "render/surface_probe.h"
 
 #include "printsdf/sdf.h"
 
@@ -19,12 +21,18 @@ struct RenderSettings {
   int max_steps = 160;
   float epsilon = 1e-3f;
   float max_distance = 20.0f;
+  HeatOptions heat;
+  const Aabb* bounds = nullptr;  // Optional padded, conservative bounds for primary rays.
+  bool preview = false;
+  Sample* samples = nullptr;  // Optional output: width * height, same lifetime as rgb.
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 struct RenderStats {
   long long rays = 0;
   long long field_evaluations = 0;
   long long misses = 0;
+  long long risks = 0, unknown = 0;
 };
 
 // Sphere-traces the field into an 8-bit RGB buffer (row-major, top row first).

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "printsdf/json_value.h"
+#include "printsdf/mesh_field.h"
 #include "printsdf/ops.h"
 #include "printsdf/primitives.h"
 
@@ -167,6 +168,11 @@ NodePtr balanced_union(const std::vector<NodePtr>& input) {
 }  // namespace
 
 NodePtr build_base(const SceneParams& p) {
+  if (!p.import_path.empty()) {
+    NodePtr field = registered_mesh_field(p.import_path);
+    if (!field) field = build_mesh_field(p.import_path);  // CLI / reload path: convert on demand
+    if (field) return field;                              // fall through on failure
+  }
   if (p.preset >= 1 && p.preset <= static_cast<int>(Preset::kCount)) {
     return build_preset(static_cast<Preset>(p.preset - 1));
   }
@@ -359,14 +365,18 @@ NodePtr build_scene(const SceneParams& p) {
 }
 
 Aabb scene_bounds(const SceneParams& p) {
-  Aabb box = (p.preset >= 1 && p.preset <= static_cast<int>(Preset::kCount))
+  Aabb box = !p.import_path.empty()
+                 ? (registered_mesh_field(p.import_path)
+                        ? registered_mesh_field(p.import_path)->aabb()
+                        : Aabb(Vec3(-0.62f, -0.62f, -0.62f), Vec3(0.62f, 0.62f, 0.62f)))
+                 : ((p.preset >= 1 && p.preset <= static_cast<int>(Preset::kCount))
                  ? preset_bounds(static_cast<Preset>(p.preset - 1))
                  : Aabb(Vec3(-(std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f),
                              -(std::max(p.sphere_radius, p.box_height) + p.blend_k + 0.05f),
                              -(std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f)),
                          Vec3(std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f,
                               std::max(p.sphere_radius, p.box_height) + p.blend_k + 0.05f,
-                              std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f));
+                              std::max(p.sphere_radius, p.box_half) + p.blend_k + 0.05f)));
   for (const Stroke& s : p.strokes) {
     const float clay_out = (s.style >= static_cast<int>(BrushStyle::kClayLinear)) ? 0.60f * s.radius : 0.0f;
     const float r = s.radius + s.blend + clay_out;
@@ -388,8 +398,17 @@ std::string scene_to_json(const SceneParams& p) {
      << "  \"box_half\": " << p.box_half << ",\n"
      << "  \"box_height\": " << p.box_height << ",\n"
      << "  \"blend_k\": " << p.blend_k << ",\n"
-     << "  \"symmetry\": " << p.symmetry << ",\n"
-     << "  \"strokes\": [\n";
+     << "  \"symmetry\": " << p.symmetry << ",\n";
+  if (!p.import_path.empty()) {
+    std::string escaped;
+    escaped.reserve(p.import_path.size());
+    for (const char c : p.import_path) {
+      if (c == '\\' || c == '"') escaped += '\\';
+      escaped += c;
+    }
+    os << "  \"import\": \"" << escaped << "\",\n";
+  }
+  os << "  \"strokes\": [\n";
   for (std::size_t i = 0; i < p.strokes.size(); ++i) {
     const Stroke& s = p.strokes[i];
     os << "    {\"kind\": " << s.kind << ", \"shape\": " << s.shape << ", \"style\": " << s.style
@@ -435,6 +454,7 @@ bool scene_from_json(const std::string& text, SceneParams* p) {
   p->box_height = num("box_height", p->box_height);
   p->blend_k = num("blend_k", p->blend_k);
   p->symmetry = static_cast<int>(root.find("symmetry") ? root.find("symmetry")->number_or(0) : 0);
+  p->import_path = root.find("import") ? root.find("import")->string_or("") : "";
 
   p->strokes.clear();
   const JValue* strokes = root.find("strokes");
