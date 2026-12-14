@@ -47,6 +47,12 @@ figures/*.png                 training curves, heatmaps, latent map, reconstruct
 p2_summary.json               one-file summary (model, throughput, aggregate metrics)
 ```
 
+## Dependencies
+
+`torch` (ROCm build on the team machine), `numpy`, `pandas`, `scipy`, `scikit-image`,
+`scikit-learn`, `matplotlib`, `trimesh`, `onnxruntime`. All are already installed globally; do
+not create a virtualenv for this part - it would hide the ROCm torch build.
+
 ## Recording (`printsdf_cli dataset`)
 
 Part 1 already writes the per-vertex attribute CSV from `heatmap`. Part 2 adds one command that
