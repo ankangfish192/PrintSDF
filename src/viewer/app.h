@@ -13,7 +13,7 @@ struct App {
   char confirmation = 0;
   std::string notice;
   std::mutex import_mutex;
-  std::string import_request;
+  std::string import_request, pending_import;
   bool importing = false;
   uint64_t seq = 0;
   double fps = 0;

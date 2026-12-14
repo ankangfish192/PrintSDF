@@ -188,18 +188,19 @@ void App::pump() {
 }
 bool App::tick() {
   if (hidden || quit) return false;
-  std::string request;
-  {
+  if (!importing) {
     const std::lock_guard<std::mutex> lock(import_mutex);
-    request = std::move(import_request);
+    pending_import = std::move(import_request);
     import_request.clear();
   }
-  if (!request.empty() && !importing) {
+  if (!pending_import.empty() && !importing) {
     // Two-phase: show the notice first, convert (blocking) on the next tick.
     importing = true;
-    notice = "Importing " + request.substr(request.find_last_of("/\\") + 1) + " ...";
+    notice = "Importing " + pending_import.substr(pending_import.find_last_of("/\\") + 1) + " ...";
     redraw = true;
   } else if (importing) {
+    std::string request = std::move(pending_import);
+    pending_import.clear();
     importing = false;
     dirty = true;
     notice = state.import_model(request)

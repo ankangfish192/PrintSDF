@@ -211,6 +211,23 @@ void acceptance(App& a, const std::filesystem::path& dir) {
   }
   r.key('z');
   r.key('n');
+  r.key('e');
+  const auto imp_obj = dir / "out.obj";
+  check(std::filesystem::exists(imp_obj), "export obj for import");
+  {
+    const std::lock_guard<std::mutex> lock(a.import_mutex);
+    a.import_request = imp_obj.string();
+  }
+  a.tick();
+  check(a.importing, "import phase 1");
+  a.tick();
+  check(!a.importing && a.state.params.preset == 0 && a.state.params.import_path == imp_obj.string(),
+        "import phase 2");
+  r.wait();
+  check(a.shown->at(640, 360).known() && a.shown->stats.misses * 10 > a.shown->stats.rays * 7,
+        "imported sphere silhouette");
+  std::filesystem::remove(imp_obj);
+  std::filesystem::remove(dir / "out.stl");
   r.key('4');
   r.key('\t');
   r.mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, 640, 440);

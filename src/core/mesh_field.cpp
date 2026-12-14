@@ -83,13 +83,16 @@ struct Bvh {
     // Split at the median centroid along the box's longest axis.
     const Vec3 size = box.hi - box.lo;
     const int axis = size.x >= size.y && size.x >= size.z ? 0 : (size.y >= size.z ? 1 : 2);
-    std::sort(order.begin() + first, order.begin() + last, [&](int l, int r) {
-      const Vec3 lc = centroid(tris[order[l]]), rc = centroid(tris[order[r]]);
-      return axis == 0 ? lc.x < rc.x : axis == 1 ? lc.y < rc.y : lc.z < rc.z;
-    });
     const int mid = first + node.count / 2;
-    nodes[index].left = build_range(tris, first, mid);
-    nodes[index].right = build_range(tris, mid, last);
+    std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + last,
+                     [&](int l, int r) {
+                       const Vec3 lc = centroid(tris[l]), rc = centroid(tris[r]);
+                       return axis == 0 ? lc.x < rc.x : axis == 1 ? lc.y < rc.y : lc.z < rc.z;
+                     });
+    const int left = build_range(tris, first, mid);
+    const int right = build_range(tris, mid, last);
+    nodes[index].left = left;
+    nodes[index].right = right;
     return index;
   }
 
@@ -197,8 +200,9 @@ class MeshField : public SdfNode {
     const float dx = (std::max)(std::max(min_.x - p.x, p.x - max_.x), 0.f);
     const float dy = (std::max)(std::max(min_.y - p.y, p.y - max_.y), 0.f);
     const float dz = (std::max)(std::max(min_.z - p.z, p.z - max_.z), 0.f);
-    if (dx != 0 || dy != 0 || dz != 0) return std::sqrt(dx * dx + dy * dy + dz * dz);
-    const Vec3 g((p.x - min_.x) / cell_.x, (p.y - min_.y) / cell_.y, (p.z - min_.z) / cell_.z);
+    const Vec3 q(std::clamp(p.x, min_.x, max_.x), std::clamp(p.y, min_.y, max_.y),
+                 std::clamp(p.z, min_.z, max_.z));
+    const Vec3 g((q.x - min_.x) / cell_.x, (q.y - min_.y) / cell_.y, (q.z - min_.z) / cell_.z);
     const int x = std::clamp(int(g.x), 0, nx_ - 2), y = std::clamp(int(g.y), 0, ny_ - 2),
               z = std::clamp(int(g.z), 0, nz_ - 2);
     const float fx = std::clamp(g.x - x, 0.f, 1.f), fy = std::clamp(g.y - y, 0.f, 1.f),
@@ -209,7 +213,12 @@ class MeshField : public SdfNode {
                     (at(x, y + 1, z) * (1 - fx) + at(x + 1, y + 1, z) * fx) * fy * (1 - fz) +
                     (at(x, y, z + 1) * (1 - fx) + at(x + 1, y, z + 1) * fx) * (1 - fy) * fz +
                     (at(x, y + 1, z + 1) * (1 - fx) + at(x + 1, y + 1, z + 1) * fx) * fy * fz;
-    return v - slack_;
+    const float inner = v - slack_;
+    if (dx != 0 || dy != 0 || dz != 0) {
+      const float edge = (std::max)(inner, 0.f);
+      return std::sqrt(dx * dx + dy * dy + dz * dz + edge * edge);
+    }
+    return inner;
   }
 
   float lipschitz() const override { return kLipschitz; }
@@ -275,7 +284,9 @@ NodePtr build_mesh_field(const std::string& path) {
     raw.hi = Vec3((std::max)(raw.hi.x, v.x), (std::max)(raw.hi.y, v.y), (std::max)(raw.hi.z, v.z));
   }
   const Vec3 extent = raw.hi - raw.lo;
-  const float scale = kMaxDim / (std::max)((std::max)(extent.x, extent.y), extent.z);
+  const float max_extent = (std::max)((std::max)(extent.x, extent.y), extent.z);
+  if (!(max_extent > 1e-8f)) return nullptr;
+  const float scale = kMaxDim / max_extent;
   const Vec3 center = (raw.lo + raw.hi) * 0.5f;
 
   std::vector<Tri> tris(mesh.triangles.size());
@@ -302,7 +313,6 @@ NodePtr build_mesh_field(const std::string& path) {
   Bvh bvh;
   bvh.build(tris);
 
-  const Vec3 size = bounds.hi - bounds.lo;
   const float cell_size = kMaxDim / float(kMaxAxisSamples);
   const Vec3 cell(cell_size, cell_size, cell_size);
   const Vec3 pad = cell * 2.f;
@@ -316,7 +326,6 @@ NodePtr build_mesh_field(const std::string& path) {
   const int nz = axis_samples(grid_max.z - grid_min.z);
 
   std::vector<float> samples(std::size_t(nx) * ny * nz);
-  const Vec3 inv_cell(1.f / cell.x, 1.f / cell.y, 1.f / cell.z);
   const auto sample_row_band = [&](int z0, int z1) {
     for (int k = z0; k < z1; ++k) {
       for (int j = 0; j < ny; ++j) {

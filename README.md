@@ -26,13 +26,13 @@ checked instead of assumed.
 
 ### 功能一览
 
-- **实时热力图**：`T` 循环 普通着色 → 壁厚 → 悬垂；`-`/`=` 调阈值；悬停任意表面直接读数值（壁厚单位 `u`，悬垂为相对 `+Y` 的角度）
+- **实时热力图**：`T` 循环 普通着色 → 壁厚 → 悬垂；`-`/`=` 调阈值；Oklab 感知均匀色带 + 安全区临近阈值拉伸 + 阈值柔化过渡（二值 `risky()` 判定不变）；悬停任意表面直接读数值（壁厚单位 `u`，悬垂为相对 `+Y` 的角度）
 - **雕刻**：连续笔画即一次撤销单位；加/挖、5 种手感、6 种笔刷形状、`X=0` 镜像、`Ctrl` 起笔反向
 - **按钮工具栏**：预设 1–6、热图、阈值、雕刻、镜像、撤销/重做、保存/打开/导出/导入、帮助 —— 全部等价按键，验收回放会真实点击回归
 - **导入模型**：三角面 OBJ / 二进制 STL → 多线程体素化为距离场；热图、探针、雕刻、导出照常工作，`Z` 可撤销导入
 - **两级渲染**：交互中 320×180 预览（实测锁 60 FPS、0 丢帧）→ 松手约 150 ms 后 1280×720 精化
 - **导出与存读**：`E` 导出 `out.obj` + `out.stl`（自动校验封闭性/体积），`S`/`O` 场景 `scene.json` 往返逐位一致
-- **跨平台 SDL3**：macOS（Cocoa/Metal）与 Windows（MSVC/direct3d11）均已跑通；Linux 走同一 CMake 入口
+- **跨平台 SDL3**：macOS（Cocoa/Metal）、Windows（MSVC/direct3d11）与 Linux（Ubuntu 24.04，GCC 13，`dummy/software` + `Xvfb` 离屏回放）均已跑通同一 CMake 入口
 
 ### 代码入口与 API
 
@@ -53,7 +53,7 @@ checked instead of assumed.
 
 - **macOS arm64（Cocoa/Metal）**：功能全通过；原生 720p 杯·壁厚 26.0–26.2 FPS，低于 30 FPS 团队目标。
 - **Windows 10（MSVC/Ninja/direct3d11，`verify-win.py` 全自动流水线）**：指纹比对、8 项 CTest、桌面冒烟、回放 `ACCEPTANCE PASS`、帧证据全部通过；预览 320×180 全场景锁 60 FPS、0 丢帧。原生 720p 杯·壁厚 **15.3–15.8 FPS**，同样未达 30 FPS 目标。已启用 `/arch:AVX2`，瓶颈为 CPU 采样延迟而非指令集 —— **GPU 计算迁移列入 V2 路线**。
-- Linux 以相应构建和运行记录为准。
+- **Linux（Ubuntu 24.04.4 LTS，GCC 13.3 / CMake 3.28.3）**：离线默认构建 7/7 CTest、同一 CMake 入口 SDL3 构建 8/8 CTest，以及 `dummy/software` 与 `Xvfb`（`x11/opengl`）两组离屏 `--smoke`、`--replay acceptance` 与 15 帧图像校验全部通过（按规范记为离屏功能验证，不等同物理桌面人工验收）。
 
 ### 构建与运行（Windows PowerShell）
 

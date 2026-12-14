@@ -3,9 +3,11 @@
 #include <cmath>
 #include <filesystem>
 #include <cstdio>
+#include <vector>
 
 #include "printsdf/mesh.h"
 #include "printsdf/scene.h"
+#include "render/cpu_renderer.h"
 
 using namespace printsdf;
 
@@ -61,6 +63,21 @@ int main() {
   check(box.lo.y > -0.62f && box.hi.y < 0.62f, "aabb matches normalization");
   check(field->eval(box.lo - Vec3(1, 1, 1)) > 0, "outside-grid eval is positive");
 
+  // Raycasting an imported sphere must not false-hit the padded voxel grid bounding box.
+  const auto sphere = build_preset(Preset::kSphere);
+  const std::string sphere_obj = (dir / "sphere.obj").string();
+  check(write_obj(sphere_obj, surface_nets(*sphere, sphere->aabb().expanded(0.15f), 48)),
+        "write sphere obj");
+  auto sphere_field = build_mesh_field(sphere_obj);
+  check(sphere_field != nullptr, "sphere obj converts");
+  float t_hit = 0.f;
+  Vec3 hit_n;
+  check(!raycast(*sphere_field, Vec3(0.50f, 0.50f, 2.0f), Vec3(0.f, 0.f, -1.f), 20.f, &t_hit, &hit_n),
+        "ray piercing empty grid corner misses imported sphere");
+  check(raycast(*sphere_field, Vec3(0.f, 0.f, 2.0f), Vec3(0.f, 0.f, -1.f), 20.f, &t_hit, &hit_n) &&
+            std::fabs(t_hit - (2.0f - half)) < 0.05f,
+        "center ray hits imported sphere surface instead of grid box");
+
   // Scene round trip: import survives JSON and rebuilds from the registry.
   SceneParams params;
   params.import_path = obj;
@@ -81,6 +98,7 @@ int main() {
   check(build_mesh_field((dir / "missing.obj").string()) == nullptr, "missing file fails cleanly");
   std::remove(obj.c_str());
   std::remove(stl.c_str());
+  std::remove(sphere_obj.c_str());
   fs::remove_all(dir);
 
   if (failures) {
