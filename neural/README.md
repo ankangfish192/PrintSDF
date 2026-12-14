@@ -92,6 +92,13 @@ baked = run_baked("exp/data/neural/bake", "p4_cup")       # f, thickness, medial
 verts, faces = model.mesh_scene("p4_cup", resolution=128) # model units, for STL/OBJ + slicer
 ```
 
+Or from the shell:
+
+```powershell
+python -m neural.export_mesh --scene p4_cup --out exp/data/neural/exports/p4_cup.stl
+.\build\Release\printsdf_cli.exe validate exp\data\neural\exports\p4_cup.stl   # PASS
+```
+
 * **Part 3 (real-time heatmap):** load `bake/<scene>.npz`; the arrays are on a regular grid in
   normalised coordinates (`axes`, `center`, `scale` are stored), `valid` marks the surface band.
   Trilinear sampling of a 64^3 volume is cheaper than one network forward per pixel; the ONNX
@@ -110,7 +117,7 @@ verts, faces = model.mesh_scene("p4_cup", resolution=128) # model units, for STL
 | TorchScript / ONNX | reload and compare against the in-memory model | max abs diff < 1e-5 / 2e-4 |
 | thickness standard | predicted vs part-1 `normal_exit` on held-out vertices | reported % error |
 | reconstruction | chamfer vs analytic surface-nets mesh, volume error, watertight | reported per scene |
-| exported mesh | `printsdf_cli validate` on the extracted mesh | watertight / outward |
+| exported mesh | write STL, `printsdf_cli validate` re-reads it from disk | 3/3 PASS (genus-0 scenes) |
 
 ## Limitations
 

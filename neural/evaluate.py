@@ -60,6 +60,11 @@ def extract_mesh(model, scene: SceneData, scene_idx: int, res: int, device,
         keep = [p for p, a in zip(parts, areas) if a >= 0.02 * max(areas)]
         if keep:
             mesh = trimesh.util.concatenate(keep)
+    # Marching cubes emits near-coincident vertices; STL welding (by part 1's validator) then
+    # turns them into zero-area triangles. Weld here first so the exported file re-imports clean.
+    mesh.merge_vertices(digits_vertex=5)
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.remove_unreferenced_vertices()
     return (np.asarray(mesh.vertices, dtype=np.float32),
             np.asarray(mesh.faces, dtype=np.int64))
 

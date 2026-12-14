@@ -136,6 +136,7 @@ python -m neural.run_all                  # 录制→训练→评估→导出，
 | 导出网络正确 | TorchScript 重载 / ONNX Runtime 对比 | **0** / **8.8e-5** |
 | 测厚是否标准 | 对 Part 1 的解析探针做 held-out 比较 | 均值 **1.48%**，最差 7.1% |
 | 导出网格正确 | Chamfer + 体积 + trimesh watertight | **28/28** watertight，体积 ≤4.4% |
+| STL 落盘回读 | 三个场景写出 STL，交 Part 1 `validate` 独立回读 | **3/3 PASS**（watertight / manifold / genus 0 / 单连通体） |
 
 ## 7. 局限
 
@@ -143,6 +144,11 @@ python -m neural.run_all                  # 录制→训练→评估→导出，
 - **远场无距离语义**：只保证表面带精度与全场符号；不要把它当保守距离场做球面追踪。
 - **重建分辨率**：96³ dense grid + marching cubes；小于约 2 个网格单元的薄壁仍是转换极限
   （与 Part 1 的 E1 结论一致）。
+- **拓扑不保证**：`s2_sphere_carve` 在 128³ 下的重建是 watertight 的，但 Euler = −2
+  （多出 2 个手柄；解析网格 Euler = 2），体积 0.871 vs 0.873、Chamfer 0.0058。这是槽缝处
+  的一格针孔，属于分辨率/相位极限；因此 STL 回读 PASS 的清单只取 genus-0 场景。
+- **STL 焊接**：marching cubes 会给出近重合顶点，STL 落盘后按容差焊接会变成零面积三角形；
+  导出前在 `extract_mesh` 里按 1e-5 焊接并剔除退化面，Part 1 的 `validate` 才不会误判。
 - **训练集自造**：28 个场景都来自本项目 preset/笔刷，精度不能外推到任意 Thingi10K 网格。
 
 ## 8. 复现

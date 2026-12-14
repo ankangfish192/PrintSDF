@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -136,6 +138,31 @@ def main(argv=None) -> int:
             write_predicted_heatmap(reloaded, scene, si, device, pred_dir, "thickness")
             write_predicted_heatmap(reloaded, scene, si, device, pred_dir, "overhang_cos")
 
+    # Export a neural mesh to STL and let part 1's independent validator re-read it. This is the
+    # crossing from "the model looks right" to "a file on disk re-imports as one printable solid".
+    import trimesh
+
+    export_dir = data_dir / "exports"
+    export_dir.mkdir(exist_ok=True)
+    export_checks = {}
+    # Genus-0 scenes: the validator's "one printable solid" verdict requires Euler == 2.
+    for name in ("p4_cup", "p6_bridge", "p3_dumbbell"):
+        si = next(i for i, s in enumerate(scenes) if s.name == name)
+        verts, faces = extract_mesh(reloaded, scenes[si], si, max(args.recon_res, 128), device)
+        stl = export_dir / f"{name}.stl"
+        trimesh.Trimesh(vertices=verts, faces=faces, process=False).export(stl)
+        # Relative ASCII path: the CLI's narrow fopen cannot open the Chinese absolute path.
+        rel_stl = os.path.relpath(stl, Path.cwd())
+        proc = subprocess.run([str(cli), "validate", rel_stl], capture_output=True, text=True)
+        ok = "verdict: PASS" in proc.stdout
+        export_checks[name] = {
+            "stl": str(stl),
+            "pass": ok,
+            "verdict": next((ln.strip() for ln in proc.stdout.splitlines()
+                             if "verdict:" in ln), "missing"),
+        }
+        print(f"stl {name}: {'PASS' if ok else 'FAIL'} ({export_checks[name]['verdict']})")
+
     # ---- figures -----------------------------------------------------------------------
     fig_dir = data_dir / "figures"
     fig_dir.mkdir(exist_ok=True)
@@ -162,6 +189,7 @@ def main(argv=None) -> int:
         "torchscript": ts,
         "onnx": onnx,
         "throughput": speed,
+        "exported_meshes": export_checks,
         "eval": metrics["aggregate"],
         "elapsed_s": time.time() - t_start,
     }
