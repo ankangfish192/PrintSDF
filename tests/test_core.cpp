@@ -1,7 +1,9 @@
 // Dependency-free unit tests. ctest runs this binary; exit code != 0 means failure.
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <cstddef>
@@ -13,6 +15,7 @@
 #include "printsdf/ops.h"
 #include "printsdf/primitives.h"
 #include "printsdf/analysis.h"
+#include "printsdf/dataset.h"
 #include "printsdf/feature_histogram.h"
 #include "printsdf/heatmap.h"
 #include "printsdf/opening.h"
@@ -876,6 +879,44 @@ int main() {
     check(rod_removed.removed_fraction < 0.30f, "medium r keeps the sphere");
     check(!rod_removed.eroded_set_empty, "sphere core survives");
     check(rod_removed.opened_volume < rod_removed.original_volume, "opening removes material");
+  }
+
+  // Part 2: the neural dataset writer must emit the part-1 surface table plus volume samples.
+  {
+    const auto sphere = std::make_shared<Sphere>(0.5f);
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "printsdf_dataset_test";
+    std::filesystem::create_directories(dir);
+    const std::string prefix = (dir / "sphere").string();
+    DatasetOptions options;
+    options.resolution = 24;
+    options.uniform_samples = 120;
+    options.near_surface_samples = 80;
+    options.seed = 3;
+    DatasetResult result;
+    const bool wrote = write_dataset(prefix, *sphere, sphere->aabb(), "unit-test", options,
+                                     &result);
+    check(wrote, "dataset writer wrote its files");
+    check(result.surface_vertices > 0, "dataset has surface rows");
+    check(result.volume_points == 200, "dataset has the requested volume samples");
+
+    std::ifstream surface(prefix + "_surface.csv");
+    std::string header;
+    std::getline(surface, header);
+    check(header.rfind("vertex,x,y,z,distance,material,source", 0) == 0,
+          "surface CSV keeps the part-1 header");
+    std::ifstream volume(prefix + "_volume.csv");
+    std::string vheader;
+    std::getline(volume, vheader);
+    check(vheader == "x,y,z,distance", "volume CSV header");
+    std::size_t rows = 0;
+    std::string line;
+    while (std::getline(volume, line)) ++rows;
+    check(rows == 200, "volume CSV row count matches the sample count");
+    std::ifstream meta(prefix + "_dataset.json");
+    std::string text((std::istreambuf_iterator<char>(meta)), std::istreambuf_iterator<char>());
+    check(text.find("printsdf-neural-dataset/1") != std::string::npos,
+          "dataset metadata identifies the format");
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

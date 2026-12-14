@@ -192,6 +192,20 @@ python scripts/make-story-video.py                      # rebuild docs/demo/stor
 
 See `docs/demo/README.md` for the step list; `docs/demo/storyboard.png` is the contact sheet.
 
+## Part 2 - neural implicit SDF with manufacturability attributes
+
+`neural/` learns the part-1 recordings (distance, wall thickness, overhang, material/source) as a
+DeepSDF-style latent field, and exports the runtimes the later parts need: TorchScript / ONNX
+models, baked 64^3 attribute volumes for the real-time heatmap, and a marching-cubes export of
+the learned zero level set.
+
+```powershell
+python -m neural.run_all            # record -> train -> evaluate -> export (~5 min, ROCm torch)
+```
+
+Design, results and the acceptance numbers are in `neural/README.md` and
+`docs/p2-neural-sdf.zh.md`; the recording entry point is `printsdf_cli dataset`.
+
 ## Verify the build
 
 ```bash

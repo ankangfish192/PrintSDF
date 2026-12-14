@@ -379,8 +379,9 @@ bool write_bmp(const std::string& path, const Mesh& mesh,
   return write_bmp_file(path, width, height, rgb);
 }
 
-bool write_csv(const std::string& path, const Mesh& mesh,
-               const std::vector<HeatmapVertex>& vertices, const HeatmapOptions& options) {
+bool write_csv_rows(const std::string& path, const Mesh& mesh,
+                    const std::vector<HeatmapVertex>& vertices,
+                    const HeatmapOptions& options) {
   if (vertices.size() != mesh.positions.size()) return false;
   std::ofstream f(path);
   if (!f) return false;
@@ -489,6 +490,12 @@ bool write_html(const std::string& path, const std::string& stem, const HeatmapS
 }
 
 }  // namespace
+
+bool write_heatmap_csv(const std::string& path, const Mesh& mesh,
+                       const std::vector<HeatmapVertex>& vertices,
+                       const HeatmapOptions& options) {
+  return write_csv_rows(path, mesh, vertices, options);
+}
 
 const char* heatmap_metric_name(HeatmapMetric metric) {
   switch (metric) {
@@ -628,7 +635,7 @@ bool write_heatmap_bundle(const std::string& prefix, const Mesh& mesh,
   const bool ok_obj = write_obj_mtl(obj_path, mtl_path, mtl_name, mesh, vertices, options.metric);
   const bool ok_bmp =
       write_bmp(base + ".bmp", mesh, vertices, options.width, options.height, options.metric);
-  const bool ok_csv = write_csv(base + ".csv", mesh, vertices, options);
+  const bool ok_csv = write_heatmap_csv(base + ".csv", mesh, vertices, options);
   const bool ok_summary =
       write_summary(base + "_summary.txt", summary, mesh, vertices, options, prefix);
   const bool ok_html =

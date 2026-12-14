@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 #include <cstddef>
-#include <filesystem>
 #include <memory>
 
 #include "printsdf/analysis.h"
+#include "printsdf/dataset.h"
 #include "printsdf/feature_histogram.h"
 #include "printsdf/opening.h"
 #include "printsdf/heatmap.h"
@@ -77,6 +77,9 @@ void usage() {
       "                                              swept opening-volume curve (csv + txt)\n"
       "  printsdf_cli bundle <prefix> [preset] [res]  one-shot verification bundle\n"
       "                                              (report + histogram + opening + heatmap)\n"
+      "  printsdf_cli dataset <prefix> <scene> [res] [uniform] [near] [seed]\n"
+      "                                              neural training data: part-1 surface attributes\n"
+      "                                              + signed-distance volume samples (scene = 0..6 or a .json)\n"
       "  printsdf_cli json [preset]                   dump a scene as JSON\n"
       "  printsdf_cli save <file.json> [preset]       save the editable scene\n"
       "  printsdf_cli load <file.json>                print the scene that was loaded\n"
@@ -1331,6 +1334,61 @@ int main(int argc, char** argv) {
     std::printf("wrote %s.ply/.obj/.mtl/.bmp/.csv/_summary.txt/.html\n", prefix.c_str());
     std::printf("quick look: %s.html or %s.bmp; 3D: open %s.ply in MeshLab/Blender\n",
                 prefix.c_str(), prefix.c_str(), prefix.c_str());
+    return ok ? 0 : 1;
+  }
+
+  if (args[0] == "dataset") {
+    if (args.size() < 3) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const std::string scene_arg = args[2];
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
+    const std::size_t uniform_n =
+        args.size() > 4 ? static_cast<std::size_t>(std::strtoull(args[4].c_str(), nullptr, 10))
+                        : 100000u;
+    const std::size_t near_n =
+        args.size() > 5 ? static_cast<std::size_t>(std::strtoull(args[5].c_str(), nullptr, 10))
+                        : 60000u;
+    const unsigned seed =
+        args.size() > 6 ? static_cast<unsigned>(std::atoi(args[6].c_str())) : 1u;
+
+    SceneParams params;
+    std::string label;
+    const bool is_json =
+        scene_arg.size() > 5 && scene_arg.compare(scene_arg.size() - 5, 5, ".json") == 0;
+    if (is_json) {
+      if (!load_scene(scene_arg, &params)) {
+        std::printf("dataset: cannot load %s\n", scene_arg.c_str());
+        return 1;
+      }
+      label = std::filesystem::path(scene_arg).filename().string();
+    } else {
+      params = params_for(std::atoi(scene_arg.c_str()));
+      label = "preset:" + scene_arg;
+    }
+
+    const auto scene = build_scene(params);
+    const Aabb bounds = scene_bounds(params);
+
+    DatasetOptions options;
+    options.resolution = resolution;
+    options.uniform_samples = uniform_n;
+    options.near_surface_samples = near_n;
+    options.seed = seed;
+
+    DatasetResult r;
+    const bool ok = write_dataset(prefix, *scene, bounds, label, options, &r);
+    {
+      std::ofstream scene_out(prefix + "_scene.json");
+      if (scene_out) scene_out << scene_to_json(params);
+    }
+    std::printf("dataset %s (%s): %s\n", prefix.c_str(), label.c_str(), ok ? "ok" : "FAILED");
+    std::printf("  surface  : %zu vertices, %zu triangles, %zu known thickness, mean %.4f\n",
+                r.surface_vertices, r.triangles, r.known_thickness, r.mean_thickness);
+    std::printf("  volume   : %zu points (uniform + surface + near-surface)\n", r.volume_points);
+    std::printf("  timings  : mesh %.0f ms, surface %.0f ms, volume %.0f ms, write %.0f ms\n",
+                r.mesh_ms, r.surface_ms, r.volume_ms, r.write_ms);
+    std::printf("  wrote    %s_surface.csv, %s_volume.csv, %s_mesh.obj, %s_scene.json, %s_dataset.json\n",
+                prefix.c_str(), prefix.c_str(), prefix.c_str(), prefix.c_str(), prefix.c_str());
     return ok ? 0 : 1;
   }
 

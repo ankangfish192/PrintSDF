@@ -29,6 +29,7 @@ add_library(printsdf_core STATIC
   src/core/report.cpp
   src/core/feature_histogram.cpp
   src/core/opening.cpp
+  src/core/dataset.cpp
   src/render/cpu_renderer.cpp
   src/render/surface_nets.cpp
   src/render/mesh_io.cpp

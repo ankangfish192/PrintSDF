@@ -297,7 +297,9 @@ float Inflate::eval(const Vec3& p) const {
 SdfSample Inflate::sample(const Vec3& p) const {
   SdfSample s = base_->sample(p);
   const float db = brush_->eval(p);
-  const float w = (std::max)(0.0f, 1.0f - std::fabs(db) / falloff_);
+  // Must use the same radial profile as eval(); the linear view under-counts dome/plateau
+  // bulges and makes sample() disagree with eval() by up to the full profile difference.
+  const float w = profile_weight(std::fabs(db) / falloff_);
   s.distance -= amount_ * w;  // the brush is a tool, so its ids never reach the surface
   return s;
 }

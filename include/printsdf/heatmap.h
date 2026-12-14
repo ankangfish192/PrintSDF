@@ -60,4 +60,11 @@ bool write_heatmap_bundle(const std::string& prefix, const Mesh& mesh,
                           const std::vector<HeatmapVertex>& vertices,
                           const HeatmapSummary& summary, const HeatmapOptions& options);
 
+// The per-vertex attribute table on its own (same columns as <prefix>.csv in the bundle).
+// Exposed so the neural dataset writer can emit exactly the format part 1 defined instead of
+// keeping a second copy of this header in sync by hand.
+bool write_heatmap_csv(const std::string& path, const Mesh& mesh,
+                       const std::vector<HeatmapVertex>& vertices,
+                       const HeatmapOptions& options);
+
 }  // namespace printsdf
