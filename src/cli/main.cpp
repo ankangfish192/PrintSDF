@@ -65,17 +65,17 @@ void usage() {
       "  printsdf_cli presets                         list the six showcase models\n"
       "  printsdf_cli demo [w h] [preset]             render to out.ppm (preset 0 = custom scene)\n"
       "  printsdf_cli eval <x> <y> <z> [preset]       print f, grad, K and the safe step\n"
-      "  printsdf_cli attrs <x> <y> <z> [preset]      print f, material, source, grad and the safe step\n"
-      "  printsdf_cli probe <x> <y> <z> [preset]      print surface attributes at the nearest surface point\n"
-      "  printsdf_cli heatmap <prefix> [preset] [res] [metric] [thin]\n"
+      "  printsdf_cli attrs <x> <y> <z> [scene]       print f, material, source, grad and the safe step\n"
+      "  printsdf_cli probe <x> <y> <z> [scene]       print surface attributes at the nearest surface point\n"
+      "  printsdf_cli heatmap <prefix> [scene] [res] [metric] [thin]\n"
       "                                              metric: normal (default) | medial | exit | overhang | material\n"
       "                                              write a colour heatmap (ply/obj/bmp/csv/html)\n"
-      "  printsdf_cli report <prefix> [preset] [res]  export-ready mesh report (txt + json)\n"
-      "  printsdf_cli histogram <prefix> [preset] [res] [max]\n"
+      "  printsdf_cli report <prefix> [scene] [res]   export-ready mesh report (txt + json)\n"
+      "  printsdf_cli histogram <prefix> [scene] [res] [max]\n"
       "                                              volume histogram of 2|f| (csv + txt)\n"
-      "  printsdf_cli opening <prefix> [preset] [res] [r r ...]\n"
+      "  printsdf_cli opening <prefix> [scene] [res] [r r ...]\n"
       "                                              swept opening-volume curve (csv + txt)\n"
-      "  printsdf_cli bundle <prefix> [preset] [res]  one-shot verification bundle\n"
+      "  printsdf_cli bundle <prefix> [scene] [res]   one-shot verification bundle\n"
       "                                              (report + histogram + opening + heatmap)\n"
       "  printsdf_cli dataset <prefix> <scene> [res] [uniform] [near] [seed]\n"
       "                                              neural training data: part-1 surface attributes\n"
@@ -83,19 +83,29 @@ void usage() {
       "  printsdf_cli json [preset]                   dump a scene as JSON\n"
       "  printsdf_cli save <file.json> [preset]       save the editable scene\n"
       "  printsdf_cli load <file.json>                print the scene that was loaded\n"
-      "  printsdf_cli export <out.obj|out.stl> [res] [preset]   mesh export + topology report\n"
+      "  printsdf_cli export <out.obj|out.stl> [res] [scene]    mesh export + topology report\n"
       "  printsdf_cli sculpt-demo [out.obj] [res]     apply deterministic strokes and export\n"
       "  printsdf_cli stroke-sim [out.obj] [res]      one simulated drag -> one stroke, then export\n"
       "  printsdf_cli brush-shapes <prefix> [res]     one stroke with each brush shape (ball/box/plate/disc/cone)\n"
       "  printsdf_cli clay-demo <out.obj> [res]      boolean stroke vs clay stroke on the same path\n"
       "  printsdf_cli selftest                        round trip + six-model gallery + sculpting\n"
-      "presets: 1 sphere | 2 box | 3 dumbbell | 4 cup | 5 thin shell | 6 bridge\n");
+      "presets: 1 sphere | 2 box | 3 dumbbell | 4 cup | 5 thin shell | 6 bridge\n"
+      "scene: a preset index, or a path to a saved scene.json (e.g. my_cup.json)\n");
 }
 
 SceneParams params_for(int preset) {
   SceneParams p;
   p.preset = preset;
   return p;
+}
+
+// A [scene] argument is either a preset index or the path of a saved scene.json; an empty
+// argument falls back to `fallback_preset`. Returns false only when a .json failed to load.
+bool scene_from_arg(const std::string& arg, int fallback_preset, SceneParams* out) {
+  const bool is_json = arg.size() > 5 && arg.compare(arg.size() - 5, 5, ".json") == 0;
+  if (is_json) return load_scene(arg, out);
+  *out = params_for(arg.empty() ? fallback_preset : std::atoi(arg.c_str()));
+  return true;
 }
 
 int do_presets() {
@@ -121,9 +131,10 @@ int do_render(int w, int h, int preset) {
   return 0;
 }
 
-int do_export(const std::string& path, int resolution, int preset) {
-  const ExportReport r = export_scene(path, resolution, params_for(preset));
-  std::printf("export %s (preset %d): %s\n", path.c_str(), preset, r.ok ? "ok" : "FAILED");
+int do_export(const std::string& path, int resolution, const SceneParams& params,
+              const std::string& label) {
+  const ExportReport r = export_scene(path, resolution, params);
+  std::printf("export %s (scene %s): %s\n", path.c_str(), label.c_str(), r.ok ? "ok" : "FAILED");
   std::printf("  resolution   : %d^3\n  vertices     : %zu\n  triangles    : %zu\n", resolution,
               r.vertices, r.triangles);
   std::printf("  edges        : boundary %d, non-manifold %d\n", r.boundary_edges, r.nonmanifold_edges);
@@ -1244,8 +1255,13 @@ int main(int argc, char** argv) {
   if (args[0] == "attrs") {
     if (args.size() < 4) { usage(); return 1; }
     const Vec3 p(std::atof(args[1].c_str()), std::atof(args[2].c_str()), std::atof(args[3].c_str()));
-    const int preset = args.size() > 4 ? std::atoi(args[4].c_str()) : 0;
-    const auto scene = build_scene(params_for(preset));
+    const std::string scene_arg = args.size() > 4 ? args[4] : "0";
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 0, &params)) {
+      std::printf("attrs: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
+    const auto scene = build_scene(params);
     const SdfSample s = scene->sample(p);
     const Vec3 g = scene->grad(p);
     const float k = scene->lipschitz();
@@ -1261,8 +1277,13 @@ int main(int argc, char** argv) {
   if (args[0] == "probe") {
     if (args.size() < 4) { usage(); return 1; }
     const Vec3 p(std::atof(args[1].c_str()), std::atof(args[2].c_str()), std::atof(args[3].c_str()));
-    const int preset = args.size() > 4 ? std::atoi(args[4].c_str()) : 0;
-    const auto scene = build_scene(params_for(preset));
+    const std::string scene_arg = args.size() > 4 ? args[4] : "0";
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 0, &params)) {
+      std::printf("probe: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
+    const auto scene = build_scene(params);
     const SurfaceAttributes a = analyse_surface(*scene, p);
     std::printf("surface point = (%.6f, %.6f, %.6f)  residual f = %+.6f\n", a.position.x,
                 a.position.y, a.position.z, a.distance);
@@ -1282,7 +1303,7 @@ int main(int argc, char** argv) {
   if (args[0] == "heatmap") {
     if (args.size() < 2) { usage(); return 1; }
     const std::string prefix = args[1];
-    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const std::string scene_arg = args.size() > 2 ? args[2] : "1";
     const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 128;
     const std::string metric_name = args.size() > 4 ? args[4] : "normal";
 
@@ -1304,7 +1325,11 @@ int main(int argc, char** argv) {
     }
     if (args.size() > 5) options.thin_threshold = static_cast<float>(std::atof(args[5].c_str()));
 
-    const SceneParams params = params_for(preset);
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 1, &params)) {
+      std::printf("heatmap: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
     const auto scene = build_scene(params);
     const Mesh mesh = surface_nets(*scene, scene_bounds(params), resolution);
     std::printf("heatmap %s: %zu vertices, %zu triangles, metric=%s\n", prefix.c_str(),
@@ -1395,10 +1420,14 @@ int main(int argc, char** argv) {
   if (args[0] == "report") {
     if (args.size() < 2) { usage(); return 1; }
     const std::string prefix = args[1];
-    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const std::string scene_arg = args.size() > 2 ? args[2] : "1";
     const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
 
-    const SceneParams params = params_for(preset);
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 1, &params)) {
+      std::printf("report: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
     const auto scene = build_scene(params);
     const Mesh mesh = surface_nets(*scene, scene_bounds(params), resolution);
     const MeshReport r = make_mesh_report(mesh);
@@ -1412,12 +1441,16 @@ int main(int argc, char** argv) {
   if (args[0] == "histogram") {
     if (args.size() < 2) { usage(); return 1; }
     const std::string prefix = args[1];
-    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const std::string scene_arg = args.size() > 2 ? args[2] : "1";
     FeatureHistogramOptions opt;
     if (args.size() > 3) opt.resolution = std::atoi(args[3].c_str());
     if (args.size() > 4) opt.max_feature = static_cast<float>(std::atof(args[4].c_str()));
 
-    const SceneParams params = params_for(preset);
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 1, &params)) {
+      std::printf("histogram: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
     const auto scene = build_scene(params);
     const Aabb box = scene_bounds(params);
 
@@ -1442,14 +1475,18 @@ int main(int argc, char** argv) {
   if (args[0] == "opening") {
     if (args.size() < 2) { usage(); return 1; }
     const std::string prefix = args[1];
-    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const std::string scene_arg = args.size() > 2 ? args[2] : "1";
     const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 64;
     std::vector<float> radii;
     for (std::size_t i = 4; i < args.size(); ++i)
       radii.push_back(static_cast<float>(std::atof(args[i].c_str())));
     if (radii.empty()) radii = {0.05f, 0.10f, 0.15f, 0.20f, 0.30f, 0.50f};
 
-    const SceneParams params = params_for(preset);
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 1, &params)) {
+      std::printf("opening: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
     const auto scene = build_scene(params);
     const Aabb box = scene_bounds(params);
     OpeningVolumeOptions opt;
@@ -1476,10 +1513,14 @@ int main(int argc, char** argv) {
   if (args[0] == "bundle") {
     if (args.size() < 2) { usage(); return 1; }
     const std::string prefix = args[1];
-    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const std::string scene_arg = args.size() > 2 ? args[2] : "1";
     const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
 
-    const SceneParams params = params_for(preset);
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 1, &params)) {
+      std::printf("bundle: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
     const auto scene = build_scene(params);
     const Aabb box = scene_bounds(params);
     const Mesh mesh = surface_nets(*scene, box, resolution);
@@ -1507,7 +1548,7 @@ int main(int argc, char** argv) {
 
     std::ofstream manifest(prefix + "_bundle.txt");
     manifest << "PrintSDF verification bundle\n";
-    manifest << "preset " << preset << "  mesh resolution " << resolution << "^3\n";
+    manifest << "scene " << scene_arg << "  mesh resolution " << resolution << "^3\n";
     manifest << "produced files (prefix = " << prefix << "):\n";
     for (const char* s : {"_report.txt", "_report.json", "_histogram.csv", "_histogram.txt",
                           "_opening.csv", "_opening.txt", ".ply", ".obj", ".mtl", ".bmp",
@@ -1517,7 +1558,7 @@ int main(int argc, char** argv) {
     ok &= static_cast<bool>(manifest);
     manifest.close();
 
-    std::printf("bundle %s: preset %d, %zu verts -> %s\n", prefix.c_str(), preset,
+    std::printf("bundle %s: scene %s, %zu verts -> %s\n", prefix.c_str(), scene_arg.c_str(),
                 mesh.vertex_count(), ok ? "ok" : "FAILED");
     std::printf("  report + histogram + opening sweep + heatmap(normal) + manifest\n");
     std::printf("  quick look: %s.html or %s.bmp; 3D: open %s.ply in MeshLab/Blender\n",
@@ -1551,8 +1592,13 @@ int main(int argc, char** argv) {
   if (args[0] == "export") {
     if (args.size() < 2) { usage(); return 1; }
     const int res = args.size() > 2 ? std::atoi(args[2].c_str()) : 64;
-    const int preset = args.size() > 3 ? std::atoi(args[3].c_str()) : 0;
-    return do_export(args[1], res, preset);
+    const std::string scene_arg = args.size() > 3 ? args[3] : "0";
+    SceneParams params;
+    if (!scene_from_arg(scene_arg, 0, &params)) {
+      std::printf("export: cannot load %s\n", scene_arg.c_str());
+      return 1;
+    }
+    return do_export(args[1], res, params, scene_arg);
   }
 
   if (args[0] == "sculpt-demo") {

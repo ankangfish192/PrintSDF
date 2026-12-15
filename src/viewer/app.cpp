@@ -2,7 +2,24 @@
 #include "viewer/toolbar.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 namespace printsdf {
+namespace {
+// The SDL debug font is ASCII-only: replace non-ASCII bytes (e.g. a Chinese folder name),
+// collapse runs, and keep the tail so the filename stays visible within the 52-char notice.
+std::string display_path(const std::filesystem::path& p, std::size_t keep) {
+  const std::string raw = p.lexically_normal().string();
+  std::string s;
+  for (unsigned char ch : raw) {
+    const char c = (ch >= 0x80 || ch < 0x20) ? '?' : static_cast<char>(ch);
+    if (c == '?' && !s.empty() && s.back() == '?') continue;
+    s.push_back(c);
+  }
+  if (s.size() > keep) s = "..." + s.substr(s.size() - (keep - 3));
+  return s;
+}
+}  // namespace
+
 void App::command(char k, bool ctrl) {
   char old = confirmation;
   confirmation = 0;
@@ -26,10 +43,13 @@ void App::command(char k, bool ctrl) {
       bool ok = k == 'o' ? state.load(folder)
                 : save   ? state.save(folder, old == k)
                          : state.export_mesh(folder, old == k);
+      const auto abs_scene = std::filesystem::absolute(folder / "scene.json");
+      const auto abs_dir = std::filesystem::absolute(folder);
       notice = !ok        ? "File operation failed"
-               : k == 'o' ? "Loaded scene.json"
-               : save     ? "Saved scene.json"
-                          : "Exported out.obj and out.stl";
+               : k == 'o' ? "Loaded " + display_path(abs_scene, 44)
+               : save     ? "Saved " + display_path(abs_scene, 44)
+                          : "Exported " + display_path(abs_dir, 32) + " out.obj/stl";
+      if (ok) std::printf("%s\n", notice.c_str());
     } catch (const std::exception&) {
       notice = "File operation failed";
     }

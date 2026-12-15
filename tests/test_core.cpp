@@ -776,6 +776,11 @@ int main() {
     check(!ro.issues.empty(), "open quad reports issues");
     check(ro.surface_area > 0.9f && ro.surface_area < 1.1f, "open quad area is 1");
 
+    // Empty mesh: 0 boundary edges and volume 0 must not pass the export gate vacuously.
+    const MeshReport re = make_mesh_report(Mesh{});
+    check(!re.exportable(), "empty mesh is not export-ready");
+    check(!re.closed, "empty mesh is not closed");
+
     // Writing the report produces both files and key fields survive round trip.
     const std::string prefix = "printsdf_test_report";
     check(write_mesh_report(prefix, r), "report writes files");

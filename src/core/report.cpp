@@ -101,6 +101,10 @@ MeshReport make_mesh_report(const Mesh& mesh) {
   r.watertight = r.closed && r.orientation_ok;
 
   if (r.vertices == 0) {
+    // An empty mesh has no boundary edges and volume 0, so the closed / outward predicates
+    // would be satisfied vacuously. It is never export-ready.
+    r.closed = false;
+    r.watertight = false;
     r.issues.push_back("empty mesh (no vertices)");
   } else {
     if (r.boundary_edges > 0) {

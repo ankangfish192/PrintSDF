@@ -28,7 +28,7 @@ struct MeshReport {
   // Human-readable reasons why the model is not export-ready. Empty when exportable().
   std::vector<std::string> issues;
 
-  bool exportable() const { return closed && orientation_ok; }
+  bool exportable() const { return vertices > 0 && closed && orientation_ok; }
 };
 
 MeshReport make_mesh_report(const Mesh& mesh);
