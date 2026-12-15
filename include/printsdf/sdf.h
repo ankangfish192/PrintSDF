@@ -15,6 +15,14 @@
 
 namespace printsdf {
 
+// Per-point attributes recorded alongside the distance. This is deliberately cheap: it does
+// not carry the gradient, so one sample costs the same as one eval.
+struct SdfSample {
+  float distance = 0.0f;  // identical to eval(p)
+  int material = -1;      // nearest tagged object, -1 when untagged or tied
+  int source = -1;        // tagged subtree that produced the distance, -1 when untagged
+};
+
 class SdfNode {
  public:
   virtual ~SdfNode() = default;
@@ -26,6 +34,10 @@ class SdfNode {
 
   // Default: central differences. Primitives with analytic gradients override this.
   virtual Vec3 grad(const Vec3& p) const;
+
+  // Distance plus ownership attributes. The default forwards to eval() and leaves both ids
+  // unset; operators override this to propagate the winning child's ids.
+  virtual SdfSample sample(const Vec3& p) const;
 
   // Unit outward normal. Zero-length result means the gradient degenerated (medial axis).
   Vec3 normal(const Vec3& p) const { return normalize(grad(p)); }

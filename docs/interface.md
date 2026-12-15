@@ -26,6 +26,48 @@ is only safe if the field is a true distance (`K == 1`). Warps (twist, repeat, d
 approximate primitives break that, so the bound must be divided out. Using `eval()` directly
 on a warped field overshoots the surface and produces holes in the render.
 
+## Attribute sampling (additive)
+
+`eval` remains the distance contract. `sample(p)` returns the same distance plus an ownership
+label for the nearest tagged object; it is additive and does not change any existing function.
+
+| Field | Meaning |
+|---|---|
+| `distance` | identical to `eval(p)` |
+| `material` | id of the nearest tagged object, `-1` when untagged or tied |
+| `source` | id of the tagged subtree that produced the distance, `-1` when untagged |
+
+Rules:
+
+- `AttributeTag(child, material, source)` stamps its whole subtree; the outermost tag wins.
+- Union / intersection return the child that wins the min / max; an exact tie clears both ids.
+- Subtraction gives cut faces the cutter's ids; an untagged cutter falls back to the solid.
+- Smooth union / smooth subtraction keep the nearer side's ids while the distance stays
+  `smin` / `smax`.
+- Transforms pass ids through; `Inflate` keeps the base ids because its brush is a tool.
+
+The default implementation is `{eval(p), -1, -1}`. `sample` is deliberately gradient-free so
+one sample costs the same as one eval; call `grad` separately when a normal is needed.
+
+## Model analysis (additive)
+
+The analysis layer is built entirely on top of the five frozen functions; it adds no virtual
+methods and changes no existing signature. New headers (all in `include/printsdf/`):
+
+- `analysis.h` — `analyse_surface()` returns per-point `SurfaceAttributes` (normal, ownership
+  via `sample`, wall thickness in three calibres, coverage/status, overhang).
+- `report.h` — `make_mesh_report()` / `write_mesh_report()`: closed-ness, hole-loop count,
+  components, volume, area, bounds, and an `exportable` verdict for P5.
+- `feature_histogram.h` — `sample_feature_histogram()`: body-domain `2|f|` distribution +
+  `feature_fraction_below()`, for P4.
+- `opening.h` — `opening_volume()` (grid-exact morphological opening via a 3-D distance
+  transform) + `write_opening_sweep()`: the repair-radius budget for P4.
+- `heatmap.h` — `evaluate_mesh_heatmap()`: colours the mesh for P2's GPU path.
+
+Full field-by-field semantics, units, and the P2/P4/P5 handoff are in
+`docs/analysis_fields.md`. Defaults: build direction `+Y`, `unit_to_mm = 1.0`; the three
+thickness calibres (`normal_exit`, `min_exit`, `medial_2f`) must never be conflated.
+
 ## Composition rules
 
 | Operator | Field | Lipschitz bound |

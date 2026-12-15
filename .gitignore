@@ -54,3 +54,6 @@ story_out/
 # local validation samples
 validate_sample.*
 selftest_export.*
+
+# part-1 test artefacts written into the working directory
+printsdf_test_*

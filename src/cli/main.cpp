@@ -1,14 +1,22 @@
 // Command-line front end: render, evaluate, save/load, export, preset gallery, selftest.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 #include <cstddef>
-#include <filesystem>
 #include <memory>
 
+#include "printsdf/analysis.h"
+#include "printsdf/dataset.h"
+#include "printsdf/feature_histogram.h"
+#include "printsdf/opening.h"
+#include "printsdf/heatmap.h"
+#include "printsdf/report.h"
 #include "printsdf/json.h"
 #include "printsdf/mesh.h"
 #include "printsdf/mesh_io.h"
@@ -57,6 +65,21 @@ void usage() {
       "  printsdf_cli presets                         list the six showcase models\n"
       "  printsdf_cli demo [w h] [preset]             render to out.ppm (preset 0 = custom scene)\n"
       "  printsdf_cli eval <x> <y> <z> [preset]       print f, grad, K and the safe step\n"
+      "  printsdf_cli attrs <x> <y> <z> [preset]      print f, material, source, grad and the safe step\n"
+      "  printsdf_cli probe <x> <y> <z> [preset]      print surface attributes at the nearest surface point\n"
+      "  printsdf_cli heatmap <prefix> [preset] [res] [metric] [thin]\n"
+      "                                              metric: normal (default) | medial | exit | overhang | material\n"
+      "                                              write a colour heatmap (ply/obj/bmp/csv/html)\n"
+      "  printsdf_cli report <prefix> [preset] [res]  export-ready mesh report (txt + json)\n"
+      "  printsdf_cli histogram <prefix> [preset] [res] [max]\n"
+      "                                              volume histogram of 2|f| (csv + txt)\n"
+      "  printsdf_cli opening <prefix> [preset] [res] [r r ...]\n"
+      "                                              swept opening-volume curve (csv + txt)\n"
+      "  printsdf_cli bundle <prefix> [preset] [res]  one-shot verification bundle\n"
+      "                                              (report + histogram + opening + heatmap)\n"
+      "  printsdf_cli dataset <prefix> <scene> [res] [uniform] [near] [seed]\n"
+      "                                              neural training data: part-1 surface attributes\n"
+      "                                              + signed-distance volume samples (scene = 0..6 or a .json)\n"
       "  printsdf_cli json [preset]                   dump a scene as JSON\n"
       "  printsdf_cli save <file.json> [preset]       save the editable scene\n"
       "  printsdf_cli load <file.json>                print the scene that was loaded\n"
@@ -1216,6 +1239,290 @@ int main(int argc, char** argv) {
     std::printf("grad        = (%+.4f, %+.4f, %+.4f)  |grad| = %.4f\n", g.x, g.y, g.z, length(g));
     std::printf("lipschitz K = %.4f\nsafe step   = %.6f\n", k, f / k);
     return 0;
+  }
+
+  if (args[0] == "attrs") {
+    if (args.size() < 4) { usage(); return 1; }
+    const Vec3 p(std::atof(args[1].c_str()), std::atof(args[2].c_str()), std::atof(args[3].c_str()));
+    const int preset = args.size() > 4 ? std::atoi(args[4].c_str()) : 0;
+    const auto scene = build_scene(params_for(preset));
+    const SdfSample s = scene->sample(p);
+    const Vec3 g = scene->grad(p);
+    const float k = scene->lipschitz();
+    std::printf("f(p)        = %+.6f  (%s)\n", s.distance,
+                s.distance < 0.0f ? "inside" : "outside");
+    std::printf("material    = %d%s\n", s.material, s.material < 0 ? "  (untagged or tied)" : "");
+    std::printf("source      = %d%s\n", s.source, s.source < 0 ? "  (untagged or tied)" : "");
+    std::printf("grad        = (%+.4f, %+.4f, %+.4f)  |grad| = %.4f\n", g.x, g.y, g.z, length(g));
+    std::printf("lipschitz K = %.4f\nsafe step   = %.6f\n", k, s.distance / k);
+    return 0;
+  }
+
+  if (args[0] == "probe") {
+    if (args.size() < 4) { usage(); return 1; }
+    const Vec3 p(std::atof(args[1].c_str()), std::atof(args[2].c_str()), std::atof(args[3].c_str()));
+    const int preset = args.size() > 4 ? std::atoi(args[4].c_str()) : 0;
+    const auto scene = build_scene(params_for(preset));
+    const SurfaceAttributes a = analyse_surface(*scene, p);
+    std::printf("surface point = (%.6f, %.6f, %.6f)  residual f = %+.6f\n", a.position.x,
+                a.position.y, a.position.z, a.distance);
+    std::printf("normal        = (%+.4f, %+.4f, %+.4f)\n", a.normal.x, a.normal.y, a.normal.z);
+    std::printf("material      = %d   source = %d\n", a.material, a.source);
+    std::printf("thickness     : normal_exit = %.6f (%s), min_exit = %.6f, medial_2f = %.6f\n",
+                a.thickness.normal_exit, a.thickness.normal_resolved ? "resolved" : "unknown",
+                a.thickness.min_exit, a.thickness.medial_2f);
+    std::printf("                coverage = %.2f (%d/%d), status = %s, feature_radius = %.6f\n",
+                a.thickness.coverage, a.thickness.resolved, a.thickness.tested,
+                probe_status_name(a.thickness.status), a.local_feature_radius);
+    std::printf("overhang      = %.2f deg%s\n", a.overhang_deg,
+                a.overhang_candidate ? "  (support candidate)" : "");
+    return 0;
+  }
+
+  if (args[0] == "heatmap") {
+    if (args.size() < 2) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 128;
+    const std::string metric_name = args.size() > 4 ? args[4] : "normal";
+
+    HeatmapOptions options;
+    if (metric_name == "medial") {
+      options.metric = HeatmapMetric::kThicknessMedial;
+    } else if (metric_name == "normal") {
+      options.metric = HeatmapMetric::kThicknessNormal;
+    } else if (metric_name == "exit") {
+      options.metric = HeatmapMetric::kThicknessExit;
+    } else if (metric_name == "overhang") {
+      options.metric = HeatmapMetric::kOverhang;
+    } else if (metric_name == "material") {
+      options.metric = HeatmapMetric::kMaterial;
+    } else {
+      std::printf("unknown heatmap metric: %s\n", metric_name.c_str());
+      usage();
+      return 1;
+    }
+    if (args.size() > 5) options.thin_threshold = static_cast<float>(std::atof(args[5].c_str()));
+
+    const SceneParams params = params_for(preset);
+    const auto scene = build_scene(params);
+    const Mesh mesh = surface_nets(*scene, scene_bounds(params), resolution);
+    std::printf("heatmap %s: %zu vertices, %zu triangles, metric=%s\n", prefix.c_str(),
+                mesh.vertex_count(), mesh.triangle_count(), heatmap_metric_name(options.metric));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto vertices = evaluate_mesh_heatmap(*scene, mesh, options);
+    const auto t1 = std::chrono::steady_clock::now();
+    const HeatmapSummary summary = summarise_heatmap(mesh, vertices, options);
+    const bool ok = write_heatmap_bundle(prefix, mesh, vertices, summary, options);
+    const auto t2 = std::chrono::steady_clock::now();
+    const double analyse_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double write_ms =
+        std::chrono::duration<double, std::milli>(t2 - t1).count();
+
+    std::printf("known %d, unknown %d, mean coverage %.2f\n", summary.known, summary.unknown,
+                summary.mean_coverage);
+    std::printf("min %.6f, median %.6f, max %.6f\n", summary.min_value, summary.median_value,
+                summary.max_value);
+    if (options.thin_threshold > 0.0f && summary.known_area > 0.0f) {
+      std::printf("below threshold %.2f%% of known area\n",
+                  100.0f * summary.below_threshold_area / summary.known_area);
+    }
+    std::printf("analysis %.1f ms, write %.1f ms, %s\n", analyse_ms, write_ms,
+                ok ? "ok" : "FAILED");
+    std::printf("wrote %s.ply/.obj/.mtl/.bmp/.csv/_summary.txt/.html\n", prefix.c_str());
+    std::printf("quick look: %s.html or %s.bmp; 3D: open %s.ply in MeshLab/Blender\n",
+                prefix.c_str(), prefix.c_str(), prefix.c_str());
+    return ok ? 0 : 1;
+  }
+
+  if (args[0] == "dataset") {
+    if (args.size() < 3) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const std::string scene_arg = args[2];
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
+    const std::size_t uniform_n =
+        args.size() > 4 ? static_cast<std::size_t>(std::strtoull(args[4].c_str(), nullptr, 10))
+                        : 100000u;
+    const std::size_t near_n =
+        args.size() > 5 ? static_cast<std::size_t>(std::strtoull(args[5].c_str(), nullptr, 10))
+                        : 60000u;
+    const unsigned seed =
+        args.size() > 6 ? static_cast<unsigned>(std::atoi(args[6].c_str())) : 1u;
+
+    SceneParams params;
+    std::string label;
+    const bool is_json =
+        scene_arg.size() > 5 && scene_arg.compare(scene_arg.size() - 5, 5, ".json") == 0;
+    if (is_json) {
+      if (!load_scene(scene_arg, &params)) {
+        std::printf("dataset: cannot load %s\n", scene_arg.c_str());
+        return 1;
+      }
+      label = std::filesystem::path(scene_arg).filename().string();
+    } else {
+      params = params_for(std::atoi(scene_arg.c_str()));
+      label = "preset:" + scene_arg;
+    }
+
+    const auto scene = build_scene(params);
+    const Aabb bounds = scene_bounds(params);
+
+    DatasetOptions options;
+    options.resolution = resolution;
+    options.uniform_samples = uniform_n;
+    options.near_surface_samples = near_n;
+    options.seed = seed;
+
+    DatasetResult r;
+    const bool ok = write_dataset(prefix, *scene, bounds, label, options, &r);
+    {
+      std::ofstream scene_out(prefix + "_scene.json");
+      if (scene_out) scene_out << scene_to_json(params);
+    }
+    std::printf("dataset %s (%s): %s\n", prefix.c_str(), label.c_str(), ok ? "ok" : "FAILED");
+    std::printf("  surface  : %zu vertices, %zu triangles, %zu known thickness, mean %.4f\n",
+                r.surface_vertices, r.triangles, r.known_thickness, r.mean_thickness);
+    std::printf("  volume   : %zu points (uniform + surface + near-surface)\n", r.volume_points);
+    std::printf("  timings  : mesh %.0f ms, surface %.0f ms, volume %.0f ms, write %.0f ms\n",
+                r.mesh_ms, r.surface_ms, r.volume_ms, r.write_ms);
+    std::printf("  wrote    %s_surface.csv, %s_volume.csv, %s_mesh.obj, %s_scene.json, %s_dataset.json\n",
+                prefix.c_str(), prefix.c_str(), prefix.c_str(), prefix.c_str(), prefix.c_str());
+    return ok ? 0 : 1;
+  }
+
+  if (args[0] == "report") {
+    if (args.size() < 2) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
+
+    const SceneParams params = params_for(preset);
+    const auto scene = build_scene(params);
+    const Mesh mesh = surface_nets(*scene, scene_bounds(params), resolution);
+    const MeshReport r = make_mesh_report(mesh);
+
+    std::printf("%s", mesh_report_to_text(r).c_str());
+    const bool ok = write_mesh_report(prefix, r);
+    std::printf("wrote %s_report.txt + .json: %s\n", prefix.c_str(), ok ? "ok" : "FAILED");
+    return (r.exportable() && ok) ? 0 : 1;
+  }
+
+  if (args[0] == "histogram") {
+    if (args.size() < 2) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    FeatureHistogramOptions opt;
+    if (args.size() > 3) opt.resolution = std::atoi(args[3].c_str());
+    if (args.size() > 4) opt.max_feature = static_cast<float>(std::atof(args[4].c_str()));
+
+    const SceneParams params = params_for(preset);
+    const auto scene = build_scene(params);
+    const Aabb box = scene_bounds(params);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const FeatureHistogram h = sample_feature_histogram(*scene, box, opt);
+    const auto t1 = std::chrono::steady_clock::now();
+    const bool ok = write_feature_histogram(prefix, h, opt);
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    std::printf("histogram %s: %d^3 grid, %lld inside / %lld (%.1f%%)\n", prefix.c_str(),
+                opt.resolution, h.inside_samples, h.total_samples, 100.0f * h.inside_fraction);
+    std::printf("  2|f|  min %.4f  mean %.4f  max %.4f   solid volume ~ %.5f\n", h.min_feature,
+                h.mean_feature, h.max_feature, h.solid_volume);
+    for (float t : {0.05f, 0.10f, 0.20f, 0.50f}) {
+      std::printf("  below %.2f: %.2f%% of interior\n", t, 100.0f * feature_fraction_below(h, t));
+    }
+    std::printf("  wrote %s_histogram.csv + .txt (%.1f ms): %s\n", prefix.c_str(), ms,
+                ok ? "ok" : "FAILED");
+    return ok ? 0 : 1;
+  }
+
+  if (args[0] == "opening") {
+    if (args.size() < 2) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 64;
+    std::vector<float> radii;
+    for (std::size_t i = 4; i < args.size(); ++i)
+      radii.push_back(static_cast<float>(std::atof(args[i].c_str())));
+    if (radii.empty()) radii = {0.05f, 0.10f, 0.15f, 0.20f, 0.30f, 0.50f};
+
+    const SceneParams params = params_for(preset);
+    const auto scene = build_scene(params);
+    const Aabb box = scene_bounds(params);
+    OpeningVolumeOptions opt;
+    opt.resolution = resolution;
+
+    std::vector<OpeningVolumeResult> results;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (float rad : radii) results.push_back(opening_volume(*scene, box, rad, opt));
+    const auto t1 = std::chrono::steady_clock::now();
+    const bool ok = write_opening_sweep(prefix, results, opt);
+
+    std::printf("opening %s: %d radii, resolution %d^3 (%.1f ms)\n", prefix.c_str(),
+                (int)radii.size(), resolution,
+                std::chrono::duration<double, std::milli>(t1 - t0).count());
+    std::printf("  radius  removed_frac  opened / original\n");
+    for (const auto& r : results)
+      std::printf("  %6.3f   %10.2f%%   %9.6f / %9.6f%s\n", r.radius,
+                  100.0f * r.removed_fraction, r.opened_volume, r.original_volume,
+                  r.eroded_set_empty ? "  (eroded empty)" : "");
+    std::printf("  wrote %s_opening.csv + .txt: %s\n", prefix.c_str(), ok ? "ok" : "FAILED");
+    return ok ? 0 : 1;
+  }
+
+  if (args[0] == "bundle") {
+    if (args.size() < 2) { usage(); return 1; }
+    const std::string prefix = args[1];
+    const int preset = args.size() > 2 ? std::atoi(args[2].c_str()) : 1;
+    const int resolution = args.size() > 3 ? std::atoi(args[3].c_str()) : 96;
+
+    const SceneParams params = params_for(preset);
+    const auto scene = build_scene(params);
+    const Aabb box = scene_bounds(params);
+    const Mesh mesh = surface_nets(*scene, box, resolution);
+
+    bool ok = true;
+    ok &= write_mesh_report(prefix, make_mesh_report(mesh));
+
+    FeatureHistogramOptions hopt;
+    hopt.resolution = resolution;
+    const FeatureHistogram hist = sample_feature_histogram(*scene, box, hopt);
+    ok &= write_feature_histogram(prefix, hist, hopt);
+
+    OpeningVolumeOptions oopt;
+    oopt.resolution = 64;
+    const std::vector<float> radii = {0.05f, 0.10f, 0.15f, 0.20f, 0.30f, 0.50f};
+    std::vector<OpeningVolumeResult> sweep;
+    for (float r : radii) sweep.push_back(opening_volume(*scene, box, r, oopt));
+    ok &= write_opening_sweep(prefix, sweep, oopt);
+
+    HeatmapOptions hmopt;
+    hmopt.metric = HeatmapMetric::kThicknessNormal;
+    const auto vertices = evaluate_mesh_heatmap(*scene, mesh, hmopt);
+    const HeatmapSummary summary = summarise_heatmap(mesh, vertices, hmopt);
+    ok &= write_heatmap_bundle(prefix, mesh, vertices, summary, hmopt);
+
+    std::ofstream manifest(prefix + "_bundle.txt");
+    manifest << "PrintSDF verification bundle\n";
+    manifest << "preset " << preset << "  mesh resolution " << resolution << "^3\n";
+    manifest << "produced files (prefix = " << prefix << "):\n";
+    for (const char* s : {"_report.txt", "_report.json", "_histogram.csv", "_histogram.txt",
+                          "_opening.csv", "_opening.txt", ".ply", ".obj", ".mtl", ".bmp",
+                          ".csv", "_summary.txt", ".html", "_bundle.txt"}) {
+      manifest << "  " << prefix << s << '\n';
+    }
+    ok &= static_cast<bool>(manifest);
+    manifest.close();
+
+    std::printf("bundle %s: preset %d, %zu verts -> %s\n", prefix.c_str(), preset,
+                mesh.vertex_count(), ok ? "ok" : "FAILED");
+    std::printf("  report + histogram + opening sweep + heatmap(normal) + manifest\n");
+    std::printf("  quick look: %s.html or %s.bmp; 3D: open %s.ply in MeshLab/Blender\n",
+                prefix.c_str(), prefix.c_str(), prefix.c_str());
+    return ok ? 0 : 1;
   }
 
   if (args[0] == "json") {

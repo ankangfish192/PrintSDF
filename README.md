@@ -217,6 +217,13 @@ Scenes saved with `S` store the mesh path and re-convert on load.
 ```bash
 ./build/printsdf_cli demo 800 600          # render the default scene to out.ppm
 ./build/printsdf_cli eval 0.6 0 0 sphere   # f, grad, K, safe step at a point
+./build/printsdf_cli attrs 0.6 0 0 sphere  # f, material, source, grad, safe step
+./build/printsdf_cli probe 0.6 0 0 sphere  # surface normal, thickness, coverage, overhang
+./build/printsdf_cli heatmap verify/thin_shell 5 128 normal 0.06  # ply/obj/bmp/csv/html heatmap
+./build/printsdf_cli report verify/bridge 6 96    # export-ready mesh report (txt + json)
+./build/printsdf_cli histogram verify/cup 4 96    # 2|f| feature-size histogram (csv + txt)
+./build/printsdf_cli opening verify/bridge 6 64   # opening-volume sweep vs repair radius
+./build/printsdf_cli bundle verify/cup 4 96       # report + histogram + opening + heatmap in one go
 ./build/printsdf_cli export out.obj 64     # mesh export + watertight/topology report
 ./build/printsdf_cli save scene.json       # write the editable scene
 ./build/printsdf_cli load scene.json       # read it back
@@ -254,10 +261,24 @@ python scripts/make-story-video.py                      # rebuild docs/demo/stor
 
 See `docs/demo/README.md` for the step list; `docs/demo/storyboard.png` is the contact sheet.
 
+## Part 2 - neural implicit SDF with manufacturability attributes
+
+`neural/` learns the part-1 recordings (distance, wall thickness, overhang, material/source) as a
+DeepSDF-style latent field, and exports the runtimes the later parts need: TorchScript / ONNX
+models, baked 64^3 attribute volumes for the real-time heatmap, and a marching-cubes export of
+the learned zero level set.
+
+```powershell
+python -m neural.run_all            # record -> train -> evaluate -> export (~5 min, ROCm torch)
+```
+
+Design, results and the acceptance numbers are in `neural/README.md` and
+`docs/p2-neural-sdf.zh.md`; the recording entry point is `printsdf_cli dataset`.
+
 ## Verify the build
 
 ```bash
-./build/printsdf_tests          # 112 checks, "ALL TESTS PASSED"
+./build/printsdf_tests          # 232 checks, "ALL TESTS PASSED"
 ./build/printsdf_cli selftest   # six-model gallery + strokes + brush shapes + clay -> "PASS (0 failures)"
 ./build/printsdf_cli stroke-sim out.obj 96      # one drag -> one stroke, watertight
 ./build/printsdf_cli brush-shapes brush_ 96     # five cross-sections, all watertight
@@ -267,7 +288,7 @@ See `docs/demo/README.md` for the step list; `docs/demo/storyboard.png` is the c
 ./build/printsdf_cli feel-plaque  p.ppm p.obj 128   # boolean vs clay on one plaque
 ```
 
-Expected highlights: `112 checks, 0 failures`; `selftest: PASS (0 failures)`; every exported preset
+Expected highlights: `232 checks, 0 failures`; `selftest: PASS (0 failures)`; every exported preset
 and stroke `boundary 0, non-manifold 0, closed yes`; brush-shape volumes
 ball 0.9536 / box 0.9687 / plate 0.9107 / rod 0.9060 / cone 0.9260; clay 1.0075 vs boolean 0.9536.
 

@@ -2,6 +2,8 @@
 
 namespace printsdf {
 
+SdfSample SdfNode::sample(const Vec3& p) const { return {eval(p), -1, -1}; }
+
 Vec3 SdfNode::grad(const Vec3& p) const {
   // Central differences. Step scaled with the field's own Lipschitz bound keeps the
   // truncation and round-off error in balance across warped (non-unit-gradient) fields.

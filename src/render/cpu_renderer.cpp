@@ -168,13 +168,19 @@ Vec3 camera_ray(const Camera& camera, int width, int height, float px, float py)
 }
 
 bool raycast(const SdfNode& node, const Vec3& origin, const Vec3& dir, float max_distance,
-             float* t_hit, Vec3* normal) {
+             float* t_hit, Vec3* normal, int* material, int* source) {
   RenderSettings rs;
   rs.max_distance = max_distance;
   float t = 0.0f;
   if (!trace(node, origin, dir, rs, &t, nullptr)) return false;
+  const Vec3 p = origin + dir * t;
   if (t_hit) *t_hit = t;
-  if (normal) *normal = node.normal(origin + dir * t);
+  if (normal) *normal = node.normal(p);
+  if (material || source) {
+    const SdfSample s = node.sample(p);
+    if (material) *material = s.material;
+    if (source) *source = s.source;
+  }
   return true;
 }
 

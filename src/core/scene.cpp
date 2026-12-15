@@ -337,8 +337,11 @@ NodePtr build_stroke_node(const Stroke& s) {
 }
 
 NodePtr build_scene(const SceneParams& p) {
-  NodePtr node = build_base(p);
-  for (const Stroke& s : p.strokes) {
+  // Base is material 0; boolean strokes are 1..N in scene order. Clay strokes act as a tool
+  // and do not own surface, so they are not tagged.
+  NodePtr node = std::make_shared<AttributeTag>(build_base(p), 0, 0);
+  for (std::size_t i = 0; i < p.strokes.size(); ++i) {
+    const Stroke& s = p.strokes[i];
     NodePtr stroke = build_stroke_node(s);
     if (!stroke) continue;
     if (s.style >= static_cast<int>(BrushStyle::kClayLinear)) {
@@ -350,6 +353,8 @@ NodePtr build_scene(const SceneParams& p) {
       node = std::make_shared<Inflate>(node, stroke, amount, falloff, profile);
       continue;
     }
+    const int id = static_cast<int>(i) + 1;
+    stroke = std::make_shared<AttributeTag>(stroke, id, id);
     float k = s.blend > 0.0005f ? s.blend : 0.0005f;
     const BrushShape shape_k = static_cast<BrushShape>(s.shape);
     if (shape_k != BrushShape::kBall && shape_k != BrushShape::kCone) {
