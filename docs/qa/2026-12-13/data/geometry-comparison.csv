@@ -1,0 +1,7 @@
+﻿model,resolution,stl_before,stl_after,zero_area_before,zero_area_after,same_stl_records_sorted,same_obj_lines_sorted,changed_unique_coordinates,max_coordinate_delta,same_ordered_stl_records_after_excluding_zero_area,base_revision
+p1,128,135372,135372,0,0,True,True,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5
+p2,128,164252,164252,0,0,True,True,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5
+p3,128,143192,143192,0,0,True,True,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5
+p4,128,155996,155996,0,0,True,True,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5
+p5,128,127228,127222,6,0,False,False,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5
+p6,128,113108,113108,0,0,True,True,0,0,True,04d11a501d45ddbc8e35e153fbd3d25b971690c5

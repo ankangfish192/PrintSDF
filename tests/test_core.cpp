@@ -12,6 +12,7 @@
 
 #include "printsdf/json.h"
 #include "printsdf/mesh.h"
+#include "printsdf/mesh_io.h"
 #include "printsdf/ops.h"
 #include "printsdf/primitives.h"
 #include "printsdf/analysis.h"
@@ -60,6 +61,17 @@ void nearly(float a, float b, float tol, const char* what) {
 }  // namespace
 
 int main() {
+  // The shell's inner pole lies exactly on a grid vertex at this resolution.
+  // Checking just edge incidence misses coincident vertices with distinct indices.
+  {
+    SceneParams p;
+    p.preset = static_cast<int>(Preset::kThinShell) + 1;
+    const Mesh shell = surface_nets(*build_scene(p), scene_bounds(p), 128);
+    const ExportReport report = inspect_mesh(shell);
+    check(report.degenerate == 0, "thin shell at 128 has no collapsed triangles");
+    check(report.ok && analyse(shell).components == 1, "thin shell at 128 is one closed solid");
+  }
+
   // ---- sphere
   const Sphere sphere(1.0f);
   nearly(sphere.eval(Vec3(0, 0, 0)), -1.0f, 1e-6f, "sphere centre = -r");
