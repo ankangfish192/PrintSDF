@@ -14,6 +14,8 @@ checked instead of assumed.
 
 > **中文使用说明（当前整合版 · 含实时查看器、CLI、神经网络）**：[docs/USAGE.zh.md](docs/USAGE.zh.md)
 
+> **第四项验收**　[57 秒切片演示](docs/qa/2026-12-13/demo.mp4) · [场景存读、网格与壁厚复测](docs/qa/2026-12-15/) · [切片数据与交互报告](docs/qa/2026-12-13/)
+
 ---
 
 ## 实时壁厚与悬垂热力图 · SDL3 Viewer

@@ -1,6 +1,6 @@
 # PrintSDF 验收复测
 
-[验收记录与演示](../../docs/qa/2026-12-13/) · 以下命令在仓库根目录执行。
+[验收记录与演示](../../docs/qa/2026-12-13/) · [主线集成复测](../../docs/qa/2026-12-15/) · 以下命令在仓库根目录执行。
 
 ## 六个预设的导出回读
 
@@ -22,6 +22,16 @@ py -3.11 scripts\validate-with-trimesh.py build-qa\p5.stl build-qa\p5.obj
 
 最后一行使用独立的 trimesh 校验器。5 号原始版本会报告 6 个退化面，修补后应为 0。
 
+## 存读前后逐字节比较
+
+在包含主线 `5cf62cc` 的版本中，先按上文构建。每次运行请指定一个新目录，保留失败记录。脚本只使用 Python 3.11 标准库。
+
+```powershell
+py -3.11 exp\print_qa\roundtrip.py .\build-qa\Release\printsdf_cli.exe out\roundtrip
+```
+
+覆盖六个预设和九笔雕刻场景。每个场景在新进程中重开，以 128³ 重新导出 STL、OBJ，分别回读校验并比较 SHA-256。结果见 `roundtrip.csv` 和 `commands.log`。哈希只在同一构建、同一机器上比较。
+
 ## 同高度切片对照
 
 在 PrusaSlicer 2.9.7 中使用相同配置、缩放、朝向和摆放生成两份明文 G-code，并在命令中如实记录共同缩放与 X 轴旋转。工具只读取本机文件，依赖 Python 3.11 标准库。
@@ -34,7 +44,15 @@ py -3.11 exp\print_qa\pair_review.py before.gcode after.gcode out\pair --label "
 
 ## 球壳法向测厚
 
-测厚接口来自单独的 `feat/attributes-analysis` 分支。本轮使用 `3d84eac`，以下示例假设它位于同级的 PrintSDF-attributes 目录。
+本轮集成版已包含测厚接口。用以下命令直接测试当前检出版本。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --target printsdf_core --parallel 4
+.\exp\print_qa\measure.ps1 -Repo . -OutDir .\out\thickness-current
+```
+
+若要复测 12 月 13 日的原始分析分支 `3d84eac`，以下示例假设它位于同级的 PrintSDF-attributes 目录。
 
 ```powershell
 cmake -S ..\PrintSDF-attributes -B ..\PrintSDF-attributes\build -G "Visual Studio 17 2022" -A x64 -DPRINTSDF_BUILD_VIEWER=OFF
