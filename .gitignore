@@ -45,7 +45,9 @@ selftest_scene.json
 selftest_mesh.obj
 selftest_mesh.stl
 out.obj
-out.stldocs/_stage_png/
+out.stl
+
+docs/_stage_png/
 docs/_brush_png/
 docs/_painter_png/
 docs/demo/_frames/

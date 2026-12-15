@@ -12,6 +12,8 @@ loss *while the model is edited*, repairs thin walls and sharp tips **without le
 implicit representation**, and exports a triangle mesh whose closure and sliceability are
 checked instead of assumed.
 
+> **中文使用说明（当前整合版 · 含实时查看器、CLI、神经网络）**：[docs/USAGE.zh.md](docs/USAGE.zh.md)
+
 ---
 
 ## 实时壁厚与悬垂热力图 · SDL3 Viewer
@@ -278,7 +280,7 @@ Design, results and the acceptance numbers are in `neural/README.md` and
 ## Verify the build
 
 ```bash
-./build/printsdf_tests          # 232 checks, "ALL TESTS PASSED"
+./build/printsdf_tests          # 265 checks, "ALL TESTS PASSED"
 ./build/printsdf_cli selftest   # six-model gallery + strokes + brush shapes + clay -> "PASS (0 failures)"
 ./build/printsdf_cli stroke-sim out.obj 96      # one drag -> one stroke, watertight
 ./build/printsdf_cli brush-shapes brush_ 96     # five cross-sections, all watertight
@@ -288,7 +290,7 @@ Design, results and the acceptance numbers are in `neural/README.md` and
 ./build/printsdf_cli feel-plaque  p.ppm p.obj 128   # boolean vs clay on one plaque
 ```
 
-Expected highlights: `232 checks, 0 failures`; `selftest: PASS (0 failures)`; every exported preset
+Expected highlights: `265 checks, 0 failures`; `selftest: PASS (0 failures)`; every exported preset
 and stroke `boundary 0, non-manifold 0, closed yes`; brush-shape volumes
 ball 0.9536 / box 0.9687 / plate 0.9107 / rod 0.9060 / cone 0.9260; clay 1.0075 vs boolean 0.9536.
 
