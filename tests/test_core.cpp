@@ -440,13 +440,21 @@ int main() {
     doc.preset = 2;
     doc.symmetry = 1;
     Stroke vp = make_pill(1);
+    vp.view_u = Vec3(0.8f, 0.6f, 0);
+    vp.view_v = Vec3(-0.6f, 0.8f, 0);
+    vp.path.front().x = std::nextafter(0.25f, 1.0f);
     doc.strokes.push_back(vp);
     doc.strokes.push_back(mirror_x(vp));
     SceneParams reloaded;
     check(scene_from_json(scene_to_json(doc), &reloaded), "symmetry+space json parses");
     check(reloaded.symmetry == 1, "symmetry round trips");
     check(reloaded.strokes.size() == 2, "mirrored strokes round trip");
+    if (reloaded.strokes.size() != 2) return 1;
     check(reloaded.strokes[0].space == 1, "brush space round trips");
+    check(reloaded.strokes[0].view_v.x == vp.view_v.x &&
+          reloaded.strokes[1].view_v.x == -vp.view_v.x, "mirrored view axis survives reload");
+    check(!reloaded.strokes[0].path.empty() && reloaded.strokes[0].path.front().x == vp.path.front().x,
+          "stroke coordinates round trip without losing float precision");
     nearly(reloaded.strokes[0].view_w.z, 1.0f, 1e-5f, "view axis round trips");
   }
 

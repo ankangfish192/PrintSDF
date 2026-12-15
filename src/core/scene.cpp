@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <cstddef>
 #include <memory>
@@ -394,6 +395,8 @@ Aabb scene_bounds(const SceneParams& p) {
 
 std::string scene_to_json(const SceneParams& p) {
   std::ostringstream os;
+  // Rounding a stroke can shift the sampling bounds for the entire exported mesh.
+  os.precision(std::numeric_limits<float>::max_digits10);
   os << "{\n  \"version\": 4,\n  \"name\": \"interactive scene\",\n"
      << "  \"preset\": " << p.preset << ",\n"
      << "  \"preset_name\": \""
@@ -420,7 +423,8 @@ std::string scene_to_json(const SceneParams& p) {
        << ", \"space\": " << s.space << ", \"radius\": " << s.radius
        << ", \"blend\": " << s.blend << ", \"view_w\": [" << s.view_w.x << ", " << s.view_w.y
        << ", " << s.view_w.z << "], \"view_u\": [" << s.view_u.x << ", " << s.view_u.y << ", "
-       << s.view_u.z << "], \"path\": [";
+       << s.view_u.z << "], \"view_v\": [" << s.view_v.x << ", " << s.view_v.y << ", "
+       << s.view_v.z << "], \"path\": [";
     for (std::size_t j = 0; j < s.path.size(); ++j) {
       const Vec3& q = s.path[j];
       os << "[" << q.x << ", " << q.y << ", " << q.z << "]" << (j + 1 < s.path.size() ? ", " : "");
